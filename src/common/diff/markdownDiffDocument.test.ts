@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { Window as HappyWindow } from 'happy-dom';
 import { describe, expect, it } from 'vitest';
 import { compareMarkdown } from '../markdown/diff/comparer.js';
 import { renderDiffHtmlAsync } from '../markdown/diff/htmlRenderer.js';
@@ -178,6 +179,66 @@ describe('Markdown diff page', () => {
 
         expect(await renderDiffDocumentHtmlAsync(document)).toBe(directPage);
         expect(await renderDiffDocumentHtmlAsync(JSON.parse(JSON.stringify(document)))).toBe(directPage);
+    });
+
+    it('draws hard breaks as line breaks and code spans as they are, and reports a hard break added as a change', async () => {
+        const document = buildMarkdownDiffDocument({
+            original: ORIGINAL_SIDE,
+            modified: MODIFIED_SIDE,
+            originalText: 'Street one\nTown two\n\nSet `a*b*c` to *on*.\n',
+            modifiedText: 'Street one\\\nTown two\n\nSet `a*b*c` to *on*.\n',
+        });
+        const html = await renderDiffDocumentHtmlAsync(document);
+
+        expect(document.changes).toHaveLength(1);
+        expect(html).toContain('Changes (1)');
+        expect(html).toContain('<p id="chg1">Street one<del> </del><ins><br></ins>Town two</p>');
+        expect(html).toContain('<p>Set <code>a*b*c</code> to <em>on</em>.</p>');
+    });
+
+    it('carries no event handler and no javascript: address, whatever the links of either side write', async () => {
+        const links = [
+            '[x](a" onmouseover="window.__pwned=1)',
+            '[y](javascript:window.__pwned=1)',
+            '[z](JaVa\tScRiPt:window.__pwned=1)',
+            '[w](a\' onclick=\'window.__pwned=1)',
+        ].join(' and ');
+        const markdown = (ending: string): string => [
+            `# Links ${links}`,
+            '',
+            `Same paragraph with ${links}.`,
+            '',
+            `Changed paragraph with ${links} ${ending}.`,
+            '',
+            `- an item with ${links} ${ending}`,
+            '',
+            `> A quote with ${links} ${ending}.`,
+            '',
+            '| Link |',
+            '| --- |',
+            `| ${links} ${ending} |`,
+            '',
+        ].join('\n');
+        const document = buildMarkdownDiffDocument({
+            original: ORIGINAL_SIDE,
+            modified: MODIFIED_SIDE,
+            originalText: markdown('first'),
+            modifiedText: `${markdown('second')}\nAdded paragraph with ${links}.\n`,
+        });
+        const html = await renderDiffDocumentHtmlAsync(document);
+        const happy = new HappyWindow();
+        const page = new happy.DOMParser().parseFromString(html.replace(/<script>[^]*?<\/script>/g, ''), 'text/html') as unknown as Document;
+        const attributes = [...page.querySelectorAll('*')].flatMap((element) => [...element.attributes]);
+        const addresses = attributes
+            .filter((attribute) => attribute.name === 'href' || attribute.name === 'src')
+            .map((attribute) => attribute.value.replace(/[\t\n\r]/g, '').replace(/^[\u0000- ]+/, '').toLowerCase());
+        await happy.happyDOM.close();
+
+        expect(document.changes.length).toBeGreaterThan(4);
+        expect(page.querySelectorAll('.md-body a').length).toBeGreaterThan(0);
+        expect(attributes.filter((attribute) => attribute.name.startsWith('on')).map((attribute) => attribute.name)).toEqual([]);
+        expect(addresses.filter((address) => address.startsWith('javascript:'))).toEqual([]);
+        expect(html).not.toMatch(/href="\s*javascript:/i);
     });
 
     it('draws Mermaid diagrams with the renderer it is given, as the Markdown renderer does', async () => {

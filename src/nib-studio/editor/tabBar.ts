@@ -65,6 +65,10 @@ function tooltipOf(tab: OpenFile, name: string): string {
         return tab.path;
     }
 
+    if (tab.external.openedBy != null) {
+        return `${name}, opened by the page ${tab.external.openedBy}. Save asks where to save it.`;
+    }
+
     if (tab.external.pasted === true) {
         return `${name}, pasted from the clipboard. Save asks where to save it.`;
     }

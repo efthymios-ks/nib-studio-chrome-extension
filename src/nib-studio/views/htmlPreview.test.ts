@@ -215,6 +215,120 @@ describe('mountHtmlPreview', () => {
         expect(open).not.toHaveBeenCalled();
     });
 
+    it('never follows a link to the page\'s own blob: or data: content, which the sandbox page opens itself', async () => {
+        const onOpenLink = vi.fn();
+        const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+        const sandbox = await shownAsync(PAGE, { onOpenLink });
+
+        sandbox.post({ channel: SANDBOX_CHANNEL, type: 'link', href: 'blob:null/b7471c75-7f1e-4c39-9d0e-3c2a1b0f9e11' });
+        sandbox.post({ channel: SANDBOX_CHANNEL, type: 'link', href: ' DATA:text/html,<script>alert(1)</script>' });
+
+        expect(onOpenLink).not.toHaveBeenCalled();
+        expect(open).not.toHaveBeenCalled();
+    });
+
+    describe('windows and downloads the page opens', () => {
+        let clicked: HTMLAnchorElement[];
+
+        beforeEach(() => {
+            clicked = [];
+            vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+                clicked.push(this);
+            });
+        });
+
+        afterEach(() => {
+            Reflect.deleteProperty(navigator, 'userActivation');
+        });
+
+        const openWindow = (sandbox: FakeSandboxPage, bytes: Blob | null, isActive = true, size = bytes?.size ?? 0): void => {
+            sandbox.post({ channel: SANDBOX_CHANNEL, type: 'window', isActive, content: { mimeType: bytes?.type ?? 'text/html', size, bytes } });
+        };
+
+        const download = (sandbox: FakeSandboxPage, name: string, bytes: Blob | null, isActive = true, size = bytes?.size ?? 0): void => {
+            sandbox.post({ channel: SANDBOX_CHANNEL, type: 'download', isActive, name, content: { mimeType: bytes?.type ?? 'text/csv', size, bytes } });
+        };
+
+        it('opens content the shown page opens in a window in a studio tab, on a click', async () => {
+            const onOpenContent = vi.fn();
+            const sandbox = await shownAsync('<p>one</p>', { onOpenContent });
+            const report = new Blob(['<h1>Report</h1>'], { type: 'text/html' });
+
+            openWindow(sandbox, report);
+
+            expect(onOpenContent).toHaveBeenCalledWith({ bytes: report, mimeType: 'text/html' });
+        });
+
+        it('downloads what a download link of the shown page saves, under its name made safe, and says so', async () => {
+            const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:chrome-extension://nib/download');
+            vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+            const sandbox = await shownAsync('<p>one</p>');
+
+            download(sandbox, '../reports/report.csv', new Blob(['name,total\nAna,10\n'], { type: 'text/csv' }));
+            download(sandbox, '', new Blob(['a,b'], { type: 'text/csv' }));
+
+            expect(clicked.map((link) => link.download)).toEqual(['report.csv', 'download.csv']);
+            expect(clicked[0]?.href).toBe('blob:chrome-extension://nib/download');
+            // The download is bytes, never a page the studio's origin could show.
+            expect((createObjectUrl.mock.calls[0]?.[0] as Blob).type).toBe('application/octet-stream');
+            expect(await (createObjectUrl.mock.calls[0]?.[0] as Blob).text()).toBe('name,total\nAna,10\n');
+            expect(toastTexts()).toContain('Downloaded report.csv from the page.');
+            expect(toastTexts()).toContain('Downloaded download.csv from the page.');
+        });
+
+        it('opens and downloads nothing past the size cap, and says so', async () => {
+            const onOpenContent = vi.fn();
+            const sandbox = await shownAsync('<p>one</p>', { onOpenContent });
+
+            openWindow(sandbox, null, true, 30_000_000);
+            download(sandbox, 'huge.csv', null, true, 30_000_000);
+            download(sandbox, 'lying.csv', new Blob(['a,b'], { type: 'text/csv' }), true, 0);
+
+            expect(onOpenContent).not.toHaveBeenCalled();
+            expect(clicked.map((link) => link.download)).toEqual(['lying.csv']);
+            expect(toastTexts()).toContain('What the page opened is larger than 25 MB, so it was not opened.');
+            expect(toastTexts()).toContain('huge.csv is larger than 25 MB, so it was not downloaded.');
+        });
+
+        it('opens and downloads nothing without a click or key press, in the page or reaching the studio, nor for a page still loading', async () => {
+            const onOpenContent = vi.fn();
+            const sandbox = await shownAsync('<p>one</p>', { onOpenContent });
+            const report = new Blob(['<h1>Report</h1>'], { type: 'text/html' });
+
+            openWindow(sandbox, report, false);
+            download(sandbox, 'page-alone.csv', report, false);
+            Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: false } });
+            openWindow(sandbox, report);
+            download(sandbox, 'studio-not-active.csv', report);
+            Reflect.deleteProperty(navigator, 'userActivation');
+            handle!.update('<p>two</p>');
+            await settleAsync();
+            const next = fakeSandboxPage(frames()[0]!);
+            openWindow(next, report);
+            download(next, 'still-loading.csv', report);
+
+            expect(onOpenContent).not.toHaveBeenCalled();
+            expect(clicked).toEqual([]);
+            expect(toastTexts()).toEqual([]);
+        });
+
+        it('takes windows and downloads only from its own frame, from the opaque origin, in a known shape', async () => {
+            const onOpenContent = vi.fn();
+            const sandbox = await shownAsync('<p>one</p>', { onOpenContent });
+            const stranger = { postMessage: vi.fn() } as unknown as Window;
+            const content = { mimeType: 'text/html', size: 3, bytes: new Blob(['<p>']) };
+            const windowMessage = { channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content };
+
+            window.dispatchEvent(new MessageEvent('message', { data: windowMessage, origin: 'null', source: stranger }));
+            sandbox.post(windowMessage, 'chrome-extension://abc');
+            sandbox.post({ ...windowMessage, content: { ...content, bytes: 'text' } });
+            sandbox.post({ channel: SANDBOX_CHANNEL, type: 'download', isActive: true, name: 7, content });
+
+            expect(onOpenContent).not.toHaveBeenCalled();
+            expect(clicked).toEqual([]);
+        });
+    });
+
     it('takes links, Ctrl+S and scrolls only from the shown page, not from the one still loading', async () => {
         const onOpenLink = vi.fn();
         const onSave = vi.fn();

@@ -43,7 +43,10 @@ export interface ExternalFile {
     readonly handle: FileSystemFileHandle | null;
     // Set on text or a picture pasted from the clipboard, which is on no disk yet:
     // saving asks for a name in the workspace, or where to save it when no workspace is open.
+    // Content a previewed page opened in a window is held the same way.
     readonly pasted?: true;
+    // The name of the previewed page whose window opened the content.
+    readonly openedBy?: string;
 }
 
 const EXTERNAL_PREFIX = 'external://';

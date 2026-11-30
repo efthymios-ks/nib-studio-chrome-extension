@@ -19,6 +19,17 @@ export type PageClipboardContent = Readonly<Partial<Record<PageClipboardType, st
 // Why a copy with no click or key press in the page behind it is refused.
 export const PAGE_COPY_NEEDS_GESTURE = 'The page can write to the clipboard only on a click or key press.';
 
+// Content a page opens in a window or downloads, from a `blob:` or `data:` address of its own: its bytes and their type,
+// or no bytes when there are more than the studio takes, with their size for the toast that says so.
+export interface PageContent {
+    readonly mimeType: string;
+    readonly size: number;
+    readonly bytes: Blob | null;
+}
+
+const MIME_TYPE_MAX_LENGTH = 255;
+const DOWNLOAD_NAME_MAX_LENGTH = 4096;
+
 // From the studio to the sandbox page.
 export type StudioMessage =
     // The page to draw, the scroll to restore once it has loaded, and a place to reveal then.
@@ -63,6 +74,23 @@ export type SandboxMessage =
         readonly id: number;
         readonly isActive: boolean;
         readonly content: PageClipboardContent;
+    }
+    // Content the page's script opens in a window, which opens in a studio tab,
+    // and whether a click or key press in the page was behind it.
+    | {
+        readonly channel: typeof SANDBOX_CHANNEL;
+        readonly type: 'window';
+        readonly isActive: boolean;
+        readonly content: PageContent;
+    }
+    // Content a download link of the page saves, under the name the link gives it,
+    // and whether a click or key press in the page was behind it.
+    | {
+        readonly channel: typeof SANDBOX_CHANNEL;
+        readonly type: 'download';
+        readonly isActive: boolean;
+        readonly name: string;
+        readonly content: PageContent;
     };
 
 type MessageRecord = Readonly<Record<string, unknown>>;
@@ -128,6 +156,30 @@ const SANDBOX_MESSAGE_READERS: Readonly<Record<SandboxMessage['type'], Reader<Sa
         }
 
         return { channel: SANDBOX_CHANNEL, type: 'copy', id, isActive, content };
+    },
+    window: (record) => {
+        const content = readPageContent(record.content);
+
+        if (typeof record.isActive !== 'boolean' || content == null) {
+            return null;
+        }
+
+        return { channel: SANDBOX_CHANNEL, type: 'window', isActive: record.isActive, content };
+    },
+    download: (record) => {
+        const { isActive, name } = record;
+        const content = readPageContent(record.content);
+
+        if (
+            typeof isActive !== 'boolean'
+            || typeof name !== 'string'
+            || name.length > DOWNLOAD_NAME_MAX_LENGTH
+            || content == null
+        ) {
+            return null;
+        }
+
+        return { channel: SANDBOX_CHANNEL, type: 'download', isActive, name, content };
     },
 };
 
@@ -209,4 +261,26 @@ function readClipboardContent(value: unknown): PageClipboardContent | null {
 
 function isClipboardData(type: PageClipboardType, data: unknown): data is string | Blob {
     return type === 'image/png' ? data instanceof Blob : typeof data === 'string';
+}
+
+// Content's type, size and bytes, the bytes a blob or null; null when a field is missing or of the wrong kind.
+function readPageContent(value: unknown): PageContent | null {
+    if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+        return null;
+    }
+
+    const { mimeType, size, bytes } = value as MessageRecord;
+
+    if (
+        typeof mimeType !== 'string'
+        || mimeType.length > MIME_TYPE_MAX_LENGTH
+        || typeof size !== 'number'
+        || !Number.isSafeInteger(size)
+        || size < 0
+        || (bytes !== null && !(bytes instanceof Blob))
+    ) {
+        return null;
+    }
+
+    return { mimeType, size, bytes };
 }

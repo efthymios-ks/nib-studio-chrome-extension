@@ -236,3 +236,87 @@ describe('compareMarkdown — segmentation and alignment', () => {
         expect(changesOf([original, modified]).length).toBeGreaterThan(0);
     });
 });
+
+describe('compareMarkdown — hard line breaks', () => {
+    const paragraphOf = (markdown: string): string => {
+        const paragraph = changesOf([markdown, markdown]).find((change) => change.type === 'Paragraph');
+
+        return paragraph?.modified?.text ?? '';
+    };
+
+    it('keeps a line ending in two or more spaces as a hard break', () => {
+        expect(paragraphOf('line one  \nline two\n')).toBe('line one\nline two');
+        expect(paragraphOf('line one    \nline two\n')).toBe('line one\nline two');
+    });
+
+    it('keeps a line ending in a backslash as a hard break, without the backslash', () => {
+        expect(paragraphOf('line one\\\nline two\n')).toBe('line one\nline two');
+    });
+
+    it('reads any other line break inside a paragraph as a space', () => {
+        expect(paragraphOf('line one\nline two\n')).toBe('line one line two');
+        expect(paragraphOf('line one \n   line two\n')).toBe('line one line two');
+    });
+
+    it('reads two spaces at the end of a paragraph as nothing', () => {
+        expect(paragraphOf('line one\nline two  \n')).toBe('line one line two');
+    });
+
+    it('keeps soft line breaks out of headings and list items', () => {
+        const changes = changesOf(['Title  \nmore\n===\n\n- item  \n  more\n', 'Title  \nmore\n===\n\n- item  \n  more\n']);
+
+        expect(changes.map((change) => change.modified?.text)).toEqual(['Title more', 'item more']);
+    });
+
+    it('reports a hard break added inside a paragraph as a change', () => {
+        const changes = onlyChanged(['line one\nline two\n', 'line one  \nline two\n']);
+
+        expect(changes).toHaveLength(1);
+        expect(changes[0]!.status).toBe('Modified');
+        expect(changes[0]!.inline).toEqual([
+            { op: 'Equal', text: 'line one' },
+            { op: 'Removed', text: ' ' },
+            { op: 'Added', text: '\n' },
+            { op: 'Equal', text: 'line two' },
+        ]);
+    });
+
+    it('reports a hard break removed from a paragraph as a change', () => {
+        const changes = onlyChanged(['line one\\\nline two\n', 'line one\nline two\n']);
+
+        expect(changes).toHaveLength(1);
+        expect(changes[0]!.inline).toEqual([
+            { op: 'Equal', text: 'line one' },
+            { op: 'Removed', text: '\n' },
+            { op: 'Added', text: ' ' },
+            { op: 'Equal', text: 'line two' },
+        ]);
+    });
+
+    it('reports a hard break added between two sentences as a change', () => {
+        const changes = onlyChanged(['First sentence.\nSecond sentence.\n', 'First sentence.  \nSecond sentence.\n']);
+
+        expect(changes).toHaveLength(1);
+        expect(changes[0]!.inline).toEqual([
+            { op: 'Equal', text: 'First sentence.' },
+            { op: 'Removed', text: ' ' },
+            { op: 'Added', text: '\n' },
+            { op: 'Equal', text: 'Second sentence.' },
+        ]);
+    });
+
+    it('keeps a space and a hard break inside the change they border', () => {
+        const changes = onlyChanged(['alpha beta gamma delta\n', 'alpha BETA  \ngamma delta\n']);
+
+        expect(changes[0]!.inline).toEqual([
+            { op: 'Equal', text: 'alpha ' },
+            { op: 'Removed', text: 'beta ' },
+            { op: 'Added', text: 'BETA\n' },
+            { op: 'Equal', text: 'gamma delta' },
+        ]);
+    });
+
+    it('treats a paragraph rewrapped with soft line breaks as unchanged', () => {
+        expect(onlyChanged(['one two\nthree four\n', 'one\ntwo three\nfour\n'])).toHaveLength(0);
+    });
+});

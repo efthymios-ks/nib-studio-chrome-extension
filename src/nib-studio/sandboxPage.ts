@@ -1,4 +1,5 @@
 import { LINK_SELECTOR } from '../common/html/linkTitles.js';
+import { isContentAddress } from '../common/html/pageContent.js';
 import {
     readStudioMessage,
     SANDBOX_CHANNEL,
@@ -8,6 +9,9 @@ import {
 import { registerSaveShortcutGuard } from './app/saveShortcut.js';
 import { bridgePageClipboard } from './sandboxClipboard.js';
 import { guardPageWindow, type PageMarkup } from './sandboxGuard.js';
+import { createPictureViewer } from './sandboxPictureViewer.js';
+import { watchScriptLinkClicks } from './sandboxScriptClicks.js';
+import { bridgePageWindows } from './sandboxWindows.js';
 import { findTarget, scrollToTarget } from './views/fragmentScroll.js';
 
 // The window a message goes to: the studio's, which is cross-origin from the sandbox page.
@@ -45,6 +49,7 @@ const PERCENT_ESCAPES = /(?:%[0-9a-f]{2})+/gi;
 // Links leave through the studio, which opens them as a preview does;
 // in-page and `javascript:` links stay the page's.
 // The page's copies go through the studio too; see `sandboxClipboard.ts`.
+// So do its windows and its downloads of content of its own, such as a `blob:` picture; see `sandboxWindows.ts`.
 // A form's submission goes nowhere: its handlers run, and the page stays.
 // Any other move of the frame to another address meets the studio's `frame-src 'self'`,
 // so it never reaches the web.
@@ -61,6 +66,9 @@ export function startSandboxPage(options: SandboxPageOptions): void {
 
     const post = (message: SandboxMessage): void => studio.postMessage(message, studioOrigin);
     const clipboard = bridgePageClipboard(page, post);
+    const windows = bridgePageWindows(page, { post, viewer: createPictureViewer(page) });
+    // A click the window hears of and a script's click on a link outside the document may be one and the same.
+    const takenClicks = new WeakSet<Event>();
 
     const reveal = (target: PendingReveal): void => {
         const element = findTarget(page.document, target.fragment);
@@ -92,25 +100,55 @@ export function startSandboxPage(options: SandboxPageOptions): void {
         post({ channel: SANDBOX_CHANNEL, type: 'rendered' });
     };
 
-    const onClick = (event: MouseEvent): void => {
-        const link = linkOf(event.target);
+    // Takes a link the page would leave by: its script runs in the page, its `blob:` or `data:` content opens
+    // or downloads through the studio, and any other address goes to the studio, which follows it.
+    const takeLink = (link: Element): void => {
+        const script = scriptOf(link);
 
-        if (event.defaultPrevented || link == null || isInPageLink(link)) {
+        if (script != null) {
+            // Chrome runs no `javascript:` address in a frame like this one, so the page's window runs the script,
+            // a moment later, as a browser runs one.
+            page.setTimeout(() => runScript(page, script));
+
             return;
         }
 
-        event.preventDefault();
-        const script = scriptOf(link);
+        const address = writtenAddress(link);
 
-        if (script == null) {
+        if (!isContentAddress(address)) {
             post({ channel: SANDBOX_CHANNEL, type: 'link', href: link.getAttribute('href') ?? '' });
 
             return;
         }
 
-        // Chrome runs no `javascript:` address in a frame like this one, so the page's window runs the script,
-        // a moment later, as a browser runs one.
-        page.setTimeout(() => runScript(page, script));
+        if (link.hasAttribute('download')) {
+            windows.download(address, link.getAttribute('download') ?? '');
+
+            return;
+        }
+
+        windows.open(address);
+    };
+
+    // A click on a link, once the page's own handlers have had it; true when the studio took it from the browser.
+    const followLink = (event: Event, link: Element): boolean => {
+        if (takenClicks.has(event) || event.defaultPrevented || isInPageLink(link)) {
+            return false;
+        }
+
+        takenClicks.add(event);
+        event.preventDefault();
+        takeLink(link);
+
+        return true;
+    };
+
+    const onClick = (event: MouseEvent): void => {
+        const link = linkOf(event.target);
+
+        if (link != null) {
+            followLink(event, link);
+        }
     };
 
     // A middle click on a link would open a new window, which the sandbox refuses with an error.
@@ -124,7 +162,7 @@ export function startSandboxPage(options: SandboxPageOptions): void {
         event.preventDefault();
 
         if (event.button === MIDDLE_BUTTON && !isPageOwnLink(link)) {
-            post({ channel: SANDBOX_CHANNEL, type: 'link', href: link.getAttribute('href') ?? '' });
+            takeLink(link);
         }
     };
 
@@ -209,8 +247,10 @@ export function startSandboxPage(options: SandboxPageOptions): void {
         page.addEventListener('drop', keepPage);
         removeSaveGuard?.();
         removeSaveGuard = registerSaveShortcutGuard(page, () => post({ channel: SANDBOX_CHANNEL, type: 'save' }));
+        windows.listen();
     }
 
+    watchScriptLinkClicks(page, followLink);
     listen();
 
     if (page.document.readyState === 'complete') {

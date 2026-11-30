@@ -4,6 +4,7 @@ import { createDiffTab } from '../app/diffTabs.js';
 import type { DiffTab, OpenFile, OpenTab } from '../app/store.js';
 import { LIVE_PREVIEW_MAX_LENGTH } from '../editor/markdownLivePreview.js';
 import { asRoot, FakeDirectoryHandle } from '../../common/fs/testing/fakeFileSystem.js';
+import { SANDBOX_CHANNEL } from '../../common/html/sandboxMessages.js';
 import { externalTabPath } from '../app/store.js';
 import {
     notifyFilesSurfaceOfChanges,
@@ -95,6 +96,7 @@ function buildCallbacks(): CallbackMocks {
         onConvertJsonToYaml: vi.fn(),
         onConvertHtmlToMarkdown: vi.fn(),
         onConvertMarkdownToHtml: vi.fn(),
+        onOpenPageContent: vi.fn(),
         diffTab: { onSetSide: vi.fn(), onSwap: vi.fn() },
     };
 }
@@ -1192,6 +1194,28 @@ describe('renderFilesSurface', () => {
 
             expect(container.querySelector('iframe')).toBeNull();
             expect(editorView(container).state.doc.toString()).toContain('<p>Hi</p>');
+        });
+
+        it('hands the app content an HTML page opens in a window, with the page\'s path, from Preview and from Split', async () => {
+            const report = new Blob(['<h1>Report</h1>'], { type: 'text/html' });
+            const file = openFileFixture('docs/page.html', '<p>Hi</p>');
+
+            for (const view of ['preview', 'split'] as const) {
+                setFilesSurfaceView(view);
+                renderFilesSurface(container, stateFor([file], file, true, root), callbacks);
+                await settleAsync();
+                drawSandboxPage(container).post({
+                    channel: SANDBOX_CHANNEL,
+                    type: 'window',
+                    isActive: true,
+                    content: { mimeType: 'text/html', size: report.size, bytes: report },
+                });
+            }
+
+            expect(callbacks.onOpenPageContent.mock.calls).toEqual([
+                ['docs/page.html', { bytes: report, mimeType: 'text/html' }],
+                ['docs/page.html', { bytes: report, mimeType: 'text/html' }],
+            ]);
         });
 
         it('draws a style sheet open in a tab with unsaved edits from that tab, and a saved one from disk', async () => {

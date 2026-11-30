@@ -231,7 +231,8 @@ The other docs go deeper on each area; this one is the complete list.
 - **Tab bar:** one tab per open file, with its type icon, name, a dirty dot and a `×` close button.
   Hovering shows the file's path from the workspace root.
   A file dropped from outside the workspace carries `↗`, and its tooltip says where **Save** writes.
-  A pasted tab's tooltip says it was pasted from the clipboard.
+  A pasted tab's tooltip says it was pasted from the clipboard,
+  and the tooltip of a tab of content an HTML page's window opened names that page.
 - **Preview tab:** a single click in the tree opens the file in the one preview tab, in italics.
   The next single click replaces it.
 - **Keep a tab:** a double click on the tab or the tree row, `Enter`, or any edit turns the preview tab into a permanent one.
@@ -319,6 +320,7 @@ The other docs go deeper on each area; this one is the complete list.
   is unsaved until **Save** writes it next to its source.
 - **Pastes:** a tab opened by **Paste from clipboard** is unsaved until **Save** asks for its name and writes it;
   its text keeps the line endings it was copied with, and saves as UTF-8.
+  So is a tab of content an HTML page opened in a window, such as `report 1.html`.
 - **Dirty tracking:** a file is dirty while its text differs from the text on disk, line endings aside;
   undoing back to it clears the mark.
 - **Caret and scroll memory:** switching views or tabs and coming back restores the caret, the selection and the scroll position.
@@ -574,6 +576,13 @@ Opening a Markdown or HTML file shows **Preview**, and a file made with **New fi
   `javascript:` links, timers and dialogs, so buttons, tabs and menus a script drives work,
   such as those of a page saved by a Markdown compare's **Export HTML**.
   The page's copy buttons copy through the studio on a click or key press, with a `Copied from the page.` toast.
+  Its windows and downloads go through the studio on a click or key press too, one window for each:
+  a picture it opens, from its own `blob:` or `data:` content, shows over the page with fit and a 2.5× zoom on a click,
+  as **Enlarge** does in a Markdown compare;
+  other content of its own opens in an unsaved tab named after the page, such as `report 1.html`, which **Save** writes;
+  a web, `mailto:`, `tel:` or workspace address opens as a click on such a link does;
+  and a download link to its own content saves to the browser's downloads under the link's name,
+  with a `Downloaded report.csv from the page.` toast, up to 25 MB.
   A form's `submit` handlers run too, while the submission goes nowhere.
   The page runs in the extension's sandbox page, with an origin of its own and no network:
   it can't reach the studio, the workspace, the extension or the web, and its styles stay apart from the studio's.
@@ -1044,6 +1053,10 @@ Opening a Markdown or HTML file shows **Preview**, and a file made with **New fi
 - **Clipboard on your click:** the clipboard is read only when you pick **Paste from clipboard**, a compare's clipboard side
   or **Paste**, and written only when you copy, with a page's copy button in an HTML preview included;
   what is read stays in the tab.
+- **A previewed page's windows and downloads on your click:** an HTML page in **Preview** shows a picture over itself,
+  opens its own content in a studio tab or downloads it only during your click or key press in the page,
+  and none of it reaches the network;
+  a web address it opens goes to a new browser tab, as a click on a link of the page does.
 - See [Privacy](Privacy.md).
 
 ## Not supported
@@ -1136,7 +1149,10 @@ Opening a Markdown or HTML file shows **Preview**, and a file made with **New fi
   pages that use their own iframes, objects or embeds, which are left out, and web workers, which are refused;
   Trusted Types policies of the page's own, which the sandbox page keeps to itself;
   sending a form anywhere: its `submit` handlers run, but the submission goes nowhere;
-  opening a new window or tab from the page's script;
+  a window of the page's own that it can write into or script: what it opens on a click or a key press opens
+  through the studio, and `window.open` gives back a stand-in that reaches nothing, or `null` for no address;
+  opening or downloading anything without a click or a key press, more than one window for each,
+  or more than 25 MB at once;
   reading the clipboard from the page's script, and copying from it without a click or a key press;
   the page's own storage, such as `localStorage`, `IndexedDB` and cookies, which the sandbox page has none of;
   and moving the page to another address from its script, which draws it again instead.

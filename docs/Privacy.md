@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated:** 2026-11-26
+**Last updated:** 2026-11-30
 
 ## Summary
 
@@ -58,7 +58,8 @@ Nib Studio changes files on disk only when you ask it to, and only in these case
   **Convert HTML to Markdown** or **Convert Markdown to HTML** opens writes `name.xml.converted.json`,
   `name.yaml.converted.json`, `name.json.converted.yaml`, `name.html.converted.md` or `name.md.converted.html`
   next to its source file.
-- **Save** in a tab that **Paste from clipboard** opened writes a new file under the name you give it,
+- **Save** in a tab that **Paste from clipboard** opened, or that a page in an HTML **Preview** opened,
+  writes a new file under the name you give it,
   in the folder selected in the Explorer or at the workspace root, never over an existing file;
   with no workspace open, it writes where you pick in the browser's save dialog.
 - **Save pages…** writes a new PDF of the pages you chose, `name-pages.pdf` or the next free name, next to the original;
@@ -68,7 +69,7 @@ Nib Studio changes files on disk only when you ask it to, and only in these case
 
 A file dropped anywhere but the Explorer tree is only read, until you save its tab.  
 Format, minify, table views, queries and compares change nothing on disk by themselves,
-and a compare's exports go to the browser's downloads, never into the workspace.
+and a compare's exports, like a previewed page's downloads, go to the browser's downloads, never into the workspace.
 
 ## What Nib Studio stores
 
@@ -139,7 +140,8 @@ inside the extension's sandbox page, `nib-studio/sandbox.html`, which keeps the 
   and scripts, style sheets, images, fonts and media load only from the page itself, as inline content,
   `data:` or `blob:` URLs, never from the web.
   A form's submission goes nowhere: its `submit` handlers run, and the policy refuses anything sent.
-  The page can't open windows or tabs.
+  The page can't open a window or start a download of its own; the studio does it for the page,
+  only after your click, as below.
 - **No WebRTC.** WebRTC sends its own packets, which no content security policy governs,
   so every WebRTC interface is taken off the page's window before its scripts run.
   The page can't get it back from a frame or a worker of its own:
@@ -153,7 +155,7 @@ inside the extension's sandbox page, `nib-studio/sandbox.html`, which keeps the 
   so the page's scripts can't read or change the studio's page, its storage, the workspace folder or other files,
   and have no access to the extension's `chrome` API or its storage.
   The page talks to the studio only through a few messages the studio checks:
-  that it has loaded, a link to follow, something to copy, `Ctrl+S`, and its scroll.
+  that it has loaded, a link to follow, something to copy, content to open or download, `Ctrl+S`, and its scroll.
   A link opens only after a click or a key press in the page, and only as a link in a preview opens:
   a workspace file in a tab, or a web address in a new browser tab.
 - **Copies on your click only.** The page's script can't reach the clipboard itself,
@@ -161,6 +163,18 @@ inside the extension's sandbox page, `nib-studio/sandbox.html`, which keeps the 
   text, formatted text and PNG pictures, during a click or a key press in the page,
   with a `Copied from the page.` toast.
   A copy the page's script makes by itself copies nothing, and the page can never read the clipboard.
+- **Windows and downloads on your click only.** A previewed page can do these things,
+  each only during your click or key press in the page, and none of them reaches the network:
+  - copy, as above;
+  - open a picture of its own, which shows over the page, inside the page's sandbox;
+  - open other content of its own, such as a page or a PDF, in an unsaved studio tab,
+    which stays in memory until you save it into the workspace, and where a page runs in a sandbox page again;
+  - download content of its own to the browser's downloads, under a name made safe, with a toast that says so.
+
+  The page hands the studio only content it already holds, from its own `blob:` and `data:` URLs, up to 25 MB.
+  A web, `mailto:` or `tel:` address the page opens goes as a click on such a link in the page does:
+  to a new browser tab, only after your click.
+  A window or download the page's script starts by itself does nothing, and the page opens one window for each click.
 - **Remote scripts are blocked.** A script, style sheet, image or font from the web is left out of the page,
   and the policy refuses one the page's own script tries to add.
 - **Workspace scripts are inlined.** A script the page links with `<script src="app.js">` is read from the workspace,
@@ -233,6 +247,9 @@ Exports are downloads made only when you ask for them:
   and the compared text and values; never the time a text was pasted.
   Nothing is written into the workspace.
   The exported page carries its own styles and script, fetches nothing, and opens from disk with no network.  
+  Nothing from the files runs on it: every address and title is escaped,
+  and a link stays a link only to a web, `mailto:` or `tel:` address, a relative path or a `#` fragment;
+  a `javascript:`, `data:` or any other link shows as its text.  
   An exported Markdown diff page remembers its last view, Diff, Before or After, in the browser's `localStorage` for that page.
 
 Files you save stay on your disk unless you share them.

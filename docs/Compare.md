@@ -403,6 +403,11 @@ A rendered, document-style diff in a frame, built from the original and modified
 
 - A **Changes** index, headed with its count, such as **Changes (12)**, groups the changes by section.
 - Prose shows insertions and deletions inline; a paragraph rewritten end to end shows as two full bands.
+- A line ending in two spaces or a backslash shows as a line break,
+  and adding or removing one is a change.
+  Any other line break inside a paragraph reads as a space.
+- A code span shows as it is: `*`, `_` and link syntax inside backticks stay literal,
+  and an edit inside one is marked within the code.
 - Tables align cell by cell; code blocks diff line by line.
 - A changed Mermaid diagram renders on both sides, with **Before** and **After** tabs.
 - Each entry in **Changes** jumps to its change; links within the document jump too, and web links open in a new browser tab.

@@ -38,12 +38,12 @@ const MODIFIED = [
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>';
 
-async function loadDiffDocumentAsync(): Promise<Document> {
+async function loadDiffDocumentAsync(originalText = ORIGINAL, modifiedText = MODIFIED): Promise<Document> {
     const diffDocument = buildMarkdownDiffDocument({
         original: { name: 'architecture.md', source: 'file', path: 'docs/architecture.md' },
         modified: { name: 'architecture-v2.md', source: 'file', path: 'docs/architecture-v2.md' },
-        originalText: ORIGINAL,
-        modifiedText: MODIFIED,
+        originalText,
+        modifiedText,
     });
     const html = await renderDiffDocumentHtmlAsync(diffDocument, { renderMermaid: async () => SVG });
     const parsed = new DOMParser().parseFromString(html, 'text/html');
@@ -209,6 +209,38 @@ describe('attachMarkdownDiffControls', () => {
         expect(zoom.open).toBe(false);
         expect(frame.querySelector<HTMLElement>('.md-modal')?.hidden).toBe(false);
         expect(frame.documentElement.classList.contains('md-locked')).toBe(true);
+    });
+
+    it('shows hard breaks as line breaks and code spans as they are, in the page and the side-by-side compare', async () => {
+        const original = [
+            'Keep line one',
+            'line two.',
+            '',
+            'Run `npm run build` with `a*b*c` and *real* emphasis.',
+            '',
+        ].join('\n');
+        const modified = [
+            'Keep line one  ',
+            'line two.',
+            '',
+            'Run `npm run test` with `a*b*c` and *real* emphasis.',
+            '',
+        ].join('\n');
+        const frame = await loadDiffDocumentAsync(original, modified);
+
+        expect(frame.querySelector('.md-nav-h')?.textContent).toBe('Changes (2)');
+        expect(frame.querySelector('#chg1')?.innerHTML).toBe('Keep line one<del> </del><ins><br></ins>line two.');
+        expect(frame.querySelector('#chg2')?.innerHTML).toBe(
+            'Run <code>npm run <del>build</del><ins>test</ins></code> with <code>a*b*c</code> and <em>real</em> emphasis.',
+        );
+
+        click('#chg1');
+        expect(frame.querySelector('.md-side-before p')?.innerHTML).toBe('Keep line one<del> </del><ins><br></ins>line two.');
+        expect(frame.querySelector('.md-side-after p')?.innerHTML).toBe('Keep line one<del> </del><ins><br></ins>line two.');
+
+        click('.md-modal [data-move="1"]');
+        expect(frame.querySelectorAll('.md-side-after code em, .md-side-after code a')).toHaveLength(0);
+        expect([...frame.querySelectorAll('.md-side-after code')].map((code) => code.textContent)).toEqual(['npm run buildtest', 'a*b*c']);
     });
 
     it('labels the controls in the UI language', async () => {

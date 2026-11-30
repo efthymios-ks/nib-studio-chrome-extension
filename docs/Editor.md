@@ -13,6 +13,7 @@ Hovering a tab shows the file's path from the workspace root, such as `docs/read
 A file from outside the workspace carries a small `↗` after its name,
 and hovering its tab says it is outside the workspace and where **Save** writes; see [Drop to open](#drop-to-open).  
 A pasted tab has no `↗`, and hovering it says it was pasted from the clipboard and that **Save** asks where to save it.  
+A tab of content a page in an HTML **Preview** opened has none either, and hovering it names that page.  
 Tabs keep the order they were opened in.
 
 ### Preview and permanent tabs
@@ -286,6 +287,29 @@ inside a sandbox page that keeps the page away from the network and from the stu
   and a toast says `Copied from the page.`
   A copy the page's script makes by itself copies nothing and fails as a refused copy does in a browser,
   and the page can't read the clipboard.
+- A window the page opens, with `window.open` or a link to its own `blob:` or `data:` content,
+  opens through the studio during a click or a key press in the page, one for each, as Chrome opens one pop-up:
+  - A picture, an SVG included, shows over the page, as **Enlarge** shows a diagram in a Markdown compare:
+    it fits the window, a click zooms in 2.5 times around the pointer and the next fits it again,
+    and `Esc`, `✕` or a click outside the picture closes it.
+    So the **Enlarge** of a page made by other tools, which opens the diagram's picture in a new window, works too.
+  - Other content of the page's own, such as a page, a PDF, a table or text, opens in an unsaved tab of its own,
+    named after the page with a number and the content's extension, such as `report 1.html`,
+    and a toast says `Opened report 1.html from the page.`
+    **Save** writes it into the workspace, as it writes a paste; see [Paste from clipboard](#paste-from-clipboard).
+    A page opens in **Preview**, in a sandbox page of its own.
+  - A web, `mailto:` or `tel:` address opens in a new browser tab, and a workspace file in a tab,
+    as a click on such a link does.
+  - No address, `about:blank`, a `javascript:` address or any other scheme opens nothing.
+  - `window.open` returns `null` when nothing opened, as for a blocked pop-up,
+    and otherwise a stand-in window, which reaches nothing; with `noopener`, it returns `null`, as in Chrome.
+- A download link of the page, `<a download>` with its own `blob:` or `data:` content,
+  saves the content to the browser's downloads during a click or a key press in the page,
+  under the link's name made safe, and a toast says `Downloaded report.csv from the page.`
+  A link the page's script builds and clicks, in the page or not, downloads the same way.
+  A download link to a workspace file or a web page works as any link.
+- What the page opens or downloads goes up to 25 MB; past that a toast says so, and nothing opens or downloads.
+  A window or a download the page's script starts by itself, with no click or key press behind it, does nothing.
 - The page can't reach the network, the studio, the workspace or the extension:
   the sandbox page has an origin of its own, with no `chrome` extension API,
   no access to the studio's page, storage or files, and a content security policy that allows no connection to the network;
@@ -578,6 +602,10 @@ Saving:
 - With no workspace open, **Save** asks `No workspace is open, so choose where to save Clipboard.json.`,
   and **Save as…** opens the browser's save dialog; the tab then saves back to the picked file,
   like a [file from outside the workspace](#drop-to-open).
+
+A tab of content a page in an HTML **Preview** opened in a window, such as `report 1.html`, is held and saved as a paste is,
+and its suggested name keeps the page's name, such as `report 2.html` when `report 1.html` is taken;
+see [Preview](#preview).
 
 Toasts:
 

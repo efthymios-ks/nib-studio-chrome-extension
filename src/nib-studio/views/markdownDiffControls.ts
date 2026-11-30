@@ -1,4 +1,4 @@
-import { DIAGRAM_ZOOM } from '../../common/markdown/diff/htmlRenderer.js';
+import { createPictureZoom, PICTURE_ZOOM, type PictureZoom } from '../../common/html/pictureZoom.js';
 import { copyTextAsync } from '../app/clipboard.js';
 
 const STORAGE_KEY = 'md-diff-view';
@@ -254,8 +254,8 @@ export function attachMarkdownDiffControls(frameDocument: Document, options?: Ma
         const rect = image.getBoundingClientRect();
         lens.style.left = `${x - lens.offsetWidth / 2}px`;
         lens.style.top = `${y - lens.offsetHeight / 2}px`;
-        lens.style.backgroundSize = `${rect.width * DIAGRAM_ZOOM}px ${rect.height * DIAGRAM_ZOOM}px`;
-        lens.style.backgroundPosition = `${lens.clientWidth / 2 - (x - rect.left) * DIAGRAM_ZOOM}px ${lens.clientHeight / 2 - (y - rect.top) * DIAGRAM_ZOOM}px`;
+        lens.style.backgroundSize = `${rect.width * PICTURE_ZOOM}px ${rect.height * PICTURE_ZOOM}px`;
+        lens.style.backgroundPosition = `${lens.clientWidth / 2 - (x - rect.left) * PICTURE_ZOOM}px ${lens.clientHeight / 2 - (y - rect.top) * PICTURE_ZOOM}px`;
     };
 
     const toggleLoupe = (): void => {
@@ -679,26 +679,11 @@ function createDiagramZoom(
 
     const root = frameDocument.documentElement;
     let image: HTMLImageElement | null = null;
-    let size = { width: 4, height: 3 };
-
-    const fit = (): void => {
-        const style = frameWindow.getComputedStyle(body);
-        const width = body.clientWidth - pixels(style.paddingLeft) - pixels(style.paddingRight);
-        const height = body.clientHeight - pixels(style.paddingTop) - pixels(style.paddingBottom);
-        const scale = Math.min(width / size.width, height / size.height);
-
-        if (image == null || !Number.isFinite(scale)) {
-            return;
-        }
-
-        image.style.width = `${Math.max(1, Math.floor(size.width * scale))}px`;
-        body.scrollLeft = 0;
-        body.scrollTop = 0;
-    };
+    let zoom: PictureZoom | null = null;
 
     const open = (picture: HTMLImageElement): void => {
         const rect = picture.getBoundingClientRect();
-        size = {
+        const size = {
             width: [rect.width, picture.naturalWidth].find((value) => value > 0) ?? 4,
             height: [rect.height, picture.naturalHeight].find((value) => value > 0) ?? 3,
         };
@@ -707,45 +692,31 @@ function createDiagramZoom(
         image.alt = 'Enlarged diagram';
         image.setAttribute('src', picture.getAttribute('src') ?? '');
         body.append(image);
+        zoom = createPictureZoom({
+            window: frameWindow,
+            body,
+            image,
+            size,
+            onZoom: (isZoomed) => dialog.classList.toggle('md-zoom-in', isZoomed),
+        });
         dialog.classList.remove('md-zoom-in');
         dialog.showModal();
         root.classList.add('md-locked');
-        fit();
-    };
-
-    // Zooms in keeping the point under the pointer where it is, or fits the diagram to the window again.
-    const toggle = (event: MouseEvent): void => {
-        if (image == null) {
-            return;
-        }
-
-        const rect = image.getBoundingClientRect();
-        const x = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
-        const y = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
-
-        if (!dialog.classList.toggle('md-zoom-in')) {
-            fit();
-
-            return;
-        }
-
-        image.style.width = `${rect.width * DIAGRAM_ZOOM}px`;
-        const zoomed = image.getBoundingClientRect();
-        body.scrollLeft += zoomed.left + x * zoomed.width - event.clientX;
-        body.scrollTop += zoomed.top + y * zoomed.height - event.clientY;
+        zoom.fit();
     };
 
     dialog.addEventListener('close', () => {
         image?.remove();
         image = null;
+        zoom = null;
 
         if (isModalHidden()) {
             root.classList.remove('md-locked');
         }
     });
     frameWindow.addEventListener('resize', () => {
-        if (dialog.open && !dialog.classList.contains('md-zoom-in')) {
-            fit();
+        if (dialog.open && zoom?.isZoomed() === false) {
+            zoom.fit();
         }
     });
 
@@ -757,7 +728,7 @@ function createDiagramZoom(
             const target = event.target as Element;
 
             if (target === image) {
-                toggle(event);
+                zoom?.toggle(event);
 
                 return;
             }
@@ -768,10 +739,4 @@ function createDiagramZoom(
             }
         },
     };
-}
-
-function pixels(value: string): number {
-    const number = Number.parseFloat(value);
-
-    return Number.isNaN(number) ? 0 : number;
 }

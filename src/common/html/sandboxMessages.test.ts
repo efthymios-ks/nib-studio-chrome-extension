@@ -56,6 +56,7 @@ describe('readStudioMessage', () => {
             { channel: SANDBOX_CHANNEL, type: 'copied', id: 1.5, error: null },
             { channel: SANDBOX_CHANNEL, type: 'copied', id: 1, error: { message: 'no' } },
             { channel: SANDBOX_CHANNEL, type: 'copy', id: 1, isActive: true, content: { 'text/plain': 'a' } },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content: { mimeType: '', size: 0, bytes: null } },
         ];
 
         for (const data of refused) {
@@ -95,7 +96,34 @@ describe('readSandboxMessage', () => {
         });
     });
 
+    it('reads content the page opens in a window or downloads, with its type, size and bytes, or no bytes past the cap', () => {
+        const bytes = new Blob(['<p>Report</p>'], { type: 'text/html' });
+
+        expect(readSandboxMessage({
+            channel: SANDBOX_CHANNEL,
+            type: 'window',
+            isActive: true,
+            content: { mimeType: 'text/html', size: 13, bytes, extra: 'dropped' },
+            target: '_blank',
+        })).toEqual({ channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content: { mimeType: 'text/html', size: 13, bytes } });
+        expect(readSandboxMessage({
+            channel: SANDBOX_CHANNEL,
+            type: 'download',
+            isActive: false,
+            name: 'report.csv',
+            content: { mimeType: '', size: 30_000_000, bytes: null },
+        })).toEqual({
+            channel: SANDBOX_CHANNEL,
+            type: 'download',
+            isActive: false,
+            name: 'report.csv',
+            content: { mimeType: '', size: 30_000_000, bytes: null },
+        });
+    });
+
     it('refuses anything else: other channels, studio messages, and wrong fields', () => {
+        const bytes = new Blob(['a,b']);
+        const content = { mimeType: 'text/csv', size: 3, bytes };
         const refused: unknown[] = [
             undefined,
             { channel: 'nib-studio', type: 'ready' },
@@ -117,6 +145,20 @@ describe('readSandboxMessage', () => {
             { channel: SANDBOX_CHANNEL, type: 'copy', id: 1, isActive: true, content: { 'image/png': 'iVBORw0KGgo=' } },
             { channel: SANDBOX_CHANNEL, type: 'copy', id: 1, isActive: true, content: ['text/plain', 'a'] },
             { channel: SANDBOX_CHANNEL, type: 'copied', id: 1, error: null },
+            { channel: SANDBOX_CHANNEL, type: 'window', content },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: 1, content },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: true },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content: 'a,b' },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content: { ...content, bytes: 'a,b' } },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content: { ...content, bytes: new Uint8Array([1]) } },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content: { ...content, mimeType: 7 } },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content: { ...content, mimeType: 'x'.repeat(256) } },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content: { ...content, size: -1 } },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content: { ...content, size: 1.5 } },
+            { channel: SANDBOX_CHANNEL, type: 'window', isActive: true, content: { ...content, size: '3' } },
+            { channel: SANDBOX_CHANNEL, type: 'download', isActive: true, content },
+            { channel: SANDBOX_CHANNEL, type: 'download', isActive: true, name: ['report.csv'], content },
+            { channel: SANDBOX_CHANNEL, type: 'download', isActive: true, name: 'x'.repeat(4097), content },
         ];
 
         for (const data of refused) {

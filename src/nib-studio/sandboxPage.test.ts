@@ -299,6 +299,179 @@ describe('startSandboxPage', () => {
     });
 });
 
+describe('startSandboxPage: windows and downloads', () => {
+    let activation: { isActive: boolean };
+    let contents: Map<string, Blob>;
+
+    beforeEach(() => {
+        activation = { isActive: false };
+        Object.defineProperty(page.navigator, 'userActivation', { configurable: true, value: activation });
+        contents = new Map([
+            ['blob:null/csv', new Blob(['name,total\nAna,10\n'], { type: 'text/csv' })],
+            ['data:text/html,%3Ch1%3EReport%3C/h1%3E', new Blob(['<h1>Report</h1>'], { type: 'text/html' })],
+        ]);
+        // Reads the page's own content, as Chrome's fetch reads a blob: or data: address.
+        Object.defineProperty(page, 'fetch', {
+            configurable: true,
+            writable: true,
+            value: vi.fn(async (address: string) => {
+                const content = contents.get(address);
+
+                if (content == null) {
+                    throw new TypeError('Failed to fetch');
+                }
+
+                return { headers: new Headers({ 'content-type': content.type }), blob: async () => content, body: null };
+            }),
+        });
+    });
+
+    // A person's click or key press in the page, which the browser reports, with the user activation it brings.
+    function press(): void {
+        const event = new happy.Event('mousedown', { bubbles: true });
+        Object.defineProperty(event, 'isTrusted', { value: true });
+        page.document.body.dispatchEvent(event as unknown as Event);
+        activation.isActive = true;
+    }
+
+    function addLink(attributes: Readonly<Record<string, string>>, isAttached = true): HTMLAnchorElement {
+        const link = page.document.createElement('a');
+
+        for (const [name, value] of Object.entries(attributes)) {
+            link.setAttribute(name, value);
+        }
+
+        if (isAttached) {
+            page.document.body.append(link);
+        }
+
+        return link;
+    }
+
+    async function settleAsync(): Promise<void> {
+        for (let index = 0; index < 5; index += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+    }
+
+    function downloads(): Array<{ readonly name: string; readonly mimeType: string; readonly text: string | null }> {
+        return posted().flatMap((message) => message.type === 'download'
+            ? [{ name: message.name, mimeType: message.content.mimeType, text: message.content.bytes == null ? null : 'bytes' }]
+            : []);
+    }
+
+    it('replaces window.open before the page\'s scripts run, so its windows go through the studio', () => {
+        start();
+        render();
+        press();
+
+        (page.open as unknown as (url: string) => unknown)('https://example.com/report');
+
+        expect(links()).toEqual(['https://example.com/report']);
+    });
+
+    it('downloads a download link\'s blob: or data: content through the studio during a click, under the link\'s name', async () => {
+        start();
+        render();
+        addLink({ id: 'csv', href: 'blob:null/csv', download: 'report.csv' });
+        activation.isActive = true;
+
+        expect(click('csv').defaultPrevented).toBe(true);
+        await settleAsync();
+
+        expect(downloads()).toEqual([{ name: 'report.csv', mimeType: 'text/csv', text: 'bytes' }]);
+        expect(links()).toEqual([]);
+    });
+
+    it('downloads a link a script builds and clicks outside the document, by click() or by a click event it dispatches', async () => {
+        start();
+        render();
+        activation.isActive = true;
+        const built = addLink({ href: 'blob:null/csv', download: 'built.csv' }, false);
+        const dispatched = addLink({ href: 'blob:null/csv', download: 'dispatched.csv' }, false);
+
+        built.click();
+        // As FileSaver.js clicks: a click event that neither bubbles nor can be cancelled.
+        const event = new happy.MouseEvent('click') as unknown as Event;
+        dispatched.dispatchEvent(event);
+        await settleAsync();
+
+        expect(downloads().map((download) => download.name)).toEqual(['built.csv', 'dispatched.csv']);
+        expect(dispatched.getAttribute('href')).toBe('blob:null/csv');
+    });
+
+    it('downloads a link in the document once for a click event a script dispatches that can\'t be cancelled', async () => {
+        start();
+        render();
+        activation.isActive = true;
+        const link = addLink({ href: 'blob:null/csv', download: 'attached.csv' });
+        let addressWhileClicked: string | null = 'not clicked';
+        page.addEventListener('click', () => {
+            addressWhileClicked = link.getAttribute('href');
+        });
+
+        link.dispatchEvent(new happy.MouseEvent('click', { bubbles: true }) as unknown as Event);
+        await settleAsync();
+
+        expect(downloads().map((download) => download.name)).toEqual(['attached.csv']);
+        expect(addressWhileClicked).toBeNull();
+        expect(link.getAttribute('href')).toBe('blob:null/csv');
+    });
+
+    it('leaves a script\'s click to the page when its own handler takes it', async () => {
+        start();
+        render();
+        activation.isActive = true;
+        const link = addLink({ href: 'blob:null/csv', download: 'kept.csv' }, false);
+        link.addEventListener('click', (event) => event.preventDefault());
+
+        link.click();
+        await settleAsync();
+
+        expect(downloads()).toEqual([]);
+    });
+
+    it('downloads nothing without a click or key press in the page, and never lets the browser try', async () => {
+        start();
+        render();
+        addLink({ id: 'csv', href: 'blob:null/csv', download: 'report.csv' });
+
+        expect(click('csv').defaultPrevented).toBe(true);
+        addLink({ href: 'blob:null/csv', download: 'built.csv' }, false).click();
+        await settleAsync();
+
+        expect(posted().filter((message) => !['ready', 'rendered'].includes(message.type))).toEqual([]);
+    });
+
+    it('opens a link to the page\'s own blob: or data: content as window.open does, in a studio tab for a page', async () => {
+        start();
+        render();
+        addLink({ id: 'report', href: 'data:text/html,%3Ch1%3EReport%3C/h1%3E', target: '_blank' });
+        press();
+
+        expect(click('report').defaultPrevented).toBe(true);
+        await settleAsync();
+
+        expect(posted().filter((message) => message.type === 'window').map((message) => message.type === 'window' ? message.content.mimeType : null))
+            .toEqual(['text/html']);
+    });
+
+    it('follows a download link to a workspace file or a web page, and a web link a script clicks, as any link', () => {
+        start();
+        render();
+        activation.isActive = true;
+        addLink({ id: 'file', href: '../data/users.csv', download: '' });
+        addLink({ id: 'web-file', href: 'https://example.com/users.csv', download: 'users.csv' });
+
+        click('file');
+        click('web-file');
+        addLink({ href: 'https://example.com/opened', target: '_blank' }, false).click();
+
+        expect(links()).toEqual(['../data/users.csv', 'https://example.com/users.csv', 'https://example.com/opened']);
+        expect(downloads()).toEqual([]);
+    });
+});
+
 describe('startSandboxPage with document.write', () => {
     it('opens the document, puts its listeners back, then writes and closes it', () => {
         const calls: string[] = [];

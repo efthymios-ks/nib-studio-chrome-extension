@@ -61,6 +61,7 @@ import {
     setFilesSurfaceView,
 } from '../views/filesSurface.js';
 import type { WorkspaceLinkTarget } from '../views/workspaceLinks.js';
+import type { OpenedPageContent } from '../views/htmlPreview.js';
 import { copyDiskTextAsync, diskCopyRefusal } from '../views/fileCopy.js';
 import { renderHashSurface } from '../views/hashSurface.js';
 import { onSheetLabelChange, pruneTableMemories, revealSheet } from '../views/tableViewer.js';
@@ -95,7 +96,7 @@ import { registerDesktopDrop, type DesktopDropHandle } from './desktopDrop.js';
 import { registerSaveShortcutGuard } from './saveShortcut.js';
 import {
     canReadClipboard,
-    freeClipboardName,
+    freePastedName,
     isOpenablePaste,
     isPastedTab,
     pastedTab,
@@ -104,6 +105,7 @@ import {
     readClipboardTextAsync,
     type PastedFile,
 } from './clipboardPaste.js';
+import { pageContentTabAsync } from './pageContentTab.js';
 import {
     isDroppedFile,
     isDroppedFolder,
@@ -857,6 +859,7 @@ export class App {
                 onConvertJsonToYaml: (path, text) => this.convertJsonTextToYaml(path, text),
                 onConvertHtmlToMarkdown: (path, text) => void this.convertDocumentTextAsync(path, text, 'markdown'),
                 onConvertMarkdownToHtml: (path, text) => void this.convertDocumentTextAsync(path, text, 'html'),
+                onOpenPageContent: (path, content) => void this.openPageContentAsync(path, content),
                 diffTab: {
                     onSetSide: (tabId, side, target) => this.setDiffSide(tabId, side, target),
                     onClearSide: (tabId, side) => this.updateDiffTab(tabId, (tab) => setDiffTabSide(tab, side, null)),
@@ -1660,7 +1663,7 @@ export class App {
         const name = await showTextInputModalAsync({
             title: `Save ${basename(file.path)}`,
             label: 'Name',
-            initialValue: freeClipboardName(basename(file.path), taken.keys()),
+            initialValue: freePastedName(basename(file.path), taken.keys()),
             confirmLabel: 'Save',
             selectionRange: 'basename',
             hint: folder === '' ? 'Will be saved at the workspace root.' : `Will be saved in ${folder}/`,
@@ -2833,6 +2836,18 @@ export class App {
         const tab = pastedTab(paste, { id: this.externalTabCount, openNames });
         this.chooseViewForOpenedFile(basename(tab.path), false);
         this.store.update({ openFiles: [...state.openFiles, tab], activePath: tab.path, activeSurface: 'files' });
+    }
+
+    // Opens content a previewed page opened in a window in an unsaved tab of its own, as a paste opens,
+    // named after the page, such as `report 1.html`, in the view a file of its type opens in. Save writes it into the workspace.
+    private async openPageContentAsync(pagePath: string, content: OpenedPageContent): Promise<void> {
+        const openNames = this.store.getState().openFiles.map((open) => basename(open.path));
+        this.externalTabCount += 1;
+        const tab = await pageContentTabAsync(content, { id: this.externalTabCount, pageName: basename(pagePath), openNames });
+        const name = basename(tab.path);
+        this.chooseViewForOpenedFile(name, false);
+        this.store.update({ openFiles: [...this.store.getState().openFiles, tab], activePath: tab.path, activeSurface: 'files' });
+        toast(`Opened ${name} from the page.`, 'ok');
     }
 
     // A workspace file as a diff side: the open tab's text when it is open, so unsaved edits are compared.

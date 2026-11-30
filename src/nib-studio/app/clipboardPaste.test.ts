@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { toastTexts } from '../testing/testHelpers.js';
 import {
     clipboardTabName,
-    freeClipboardName,
+    freePastedName,
     isPastedTab,
     pastedTab,
     pasteProblem,
@@ -154,14 +154,19 @@ describe('clipboardTabName', () => {
     });
 });
 
-describe('freeClipboardName', () => {
+describe('freePastedName', () => {
     it('keeps the name when the folder has no entry of that name', () => {
-        expect(freeClipboardName('Clipboard.json', ['data.json'])).toBe('Clipboard.json');
+        expect(freePastedName('Clipboard.json', ['data.json'])).toBe('Clipboard.json');
     });
 
     it('numbers on past the names the folder already has, whatever their case', () => {
-        expect(freeClipboardName('Clipboard.json', ['clipboard.json'])).toBe('Clipboard 2.json');
-        expect(freeClipboardName('Clipboard 2.md', ['Clipboard 2.md', 'Clipboard 3.md'])).toBe('Clipboard 4.md');
+        expect(freePastedName('Clipboard.json', ['clipboard.json'])).toBe('Clipboard 2.json');
+        expect(freePastedName('Clipboard 2.md', ['Clipboard 2.md', 'Clipboard 3.md'])).toBe('Clipboard 4.md');
+    });
+
+    it('numbers on the name of content a page opened, keeping the page\'s name', () => {
+        expect(freePastedName('Analysis-Diff 1.html', ['analysis-diff 1.html', 'Analysis-Diff 2.html'])).toBe('Analysis-Diff 3.html');
+        expect(freePastedName('notes', ['notes'])).toBe('notes 2');
     });
 });
 

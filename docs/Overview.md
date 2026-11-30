@@ -21,7 +21,7 @@ flowchart LR
     folder -- ".nib-studio-configuration.json" --> studio
     dropped[("Files dropped from the desktop")] -- "read, saved back on request" --> studio
     studio -- "an HTML file's page, by postMessage" --> sandbox["Sandbox page: nib-studio/sandbox.html"]
-    sandbox -- "links, copies, Ctrl+S, scroll" --> studio
+    sandbox -- "links, copies, windows, downloads, Ctrl+S, scroll" --> studio
 ```
 
 - The toolbar button runs the action.
@@ -274,6 +274,8 @@ nib-studio-chrome-extension/
 │     ├─ sandbox.html  sandbox.ts  sandboxPage.ts  # the HTML preview's sandbox page and its script
 │     ├─ sandboxGuard.ts      # keeps WebRTC, and frames that would bring it back, from the page
 │     ├─ sandboxClipboard.ts  # the page's clipboard writes, through the studio
+│     ├─ sandboxWindows.ts  sandboxScriptClicks.ts  sandboxPictureViewer.ts
+│     │                       # the page's windows and downloads, through the studio, and its pictures' viewer
 │     ├─ imageDecodeWorker.ts # the TIFF decode worker
 │     ├─ lookupWorker.ts      # the Lookup worker, which reads and searches the workspace
 │     ├─ app/                 # App, store, shell, commands, dialogs, status bar, toasts, About, desktop drops, shortcut keys,
@@ -313,7 +315,7 @@ sequenceDiagram
     Sandbox->>Studio: ready
     Studio->>Sandbox: render: the page, its scroll, a place to reveal
     Sandbox->>Sandbox: document.open, write, close: the page's scripts run
-    Sandbox->>Studio: rendered, then link, copy, save and scroll as the page is used
+    Sandbox->>Studio: rendered, then link, copy, window, download, save and scroll as the page is used
     Studio->>Sandbox: copied: how a copy went
     Studio->>Studio: the new frame takes the shown one's place
 ```
@@ -322,7 +324,7 @@ sequenceDiagram
   its storage, IndexedDB, the origin-private file system or the workspace's folder handles,
   and it has no `chrome` extension API.
   The frame asks for `sandbox="allow-scripts allow-modals allow-forms"`, the same flags the policy sets,
-  never `allow-same-origin`, `allow-top-navigation` or `allow-popups`.
+  never `allow-same-origin`, `allow-top-navigation`, `allow-popups` or `allow-downloads`.
   `allow-forms` lets a form's `submit` handlers run; `form-action 'none'` keeps anything from being sent,
   and `sandboxPage.ts` cancels the submission once the handlers have run, so the frame keeps its page.
 - **Policy:** `content_security_policy.sandbox` in the manifest:
@@ -351,7 +353,7 @@ sequenceDiagram
 - **Messages:** `common/html/sandboxMessages.ts` reads each message back into a known shape and drops anything else.
   The studio takes a message only from the window of one of its preview frames, from the opaque origin `null`;
   the sandbox page takes one only from the studio's window and origin.
-  The sandbox page posts `ready`, `rendered`, `link`, `copy`, `save` and `scroll`;
+  The sandbox page posts `ready`, `rendered`, `link`, `copy`, `window`, `download`, `save` and `scroll`;
   the studio posts `render`, `reveal` and `copied`.
   A `link` is followed through `views/workspaceLinks.ts` as a click in a preview is, and only during a user activation,
   which a click or key press in the frame gives the studio's window too.
@@ -364,6 +366,23 @@ sequenceDiagram
   and the studio's window has one too, as for a `link`, and confirms with `Copied from the page.`;
   its `copied` answer resolves or rejects the page's promise.
   Reads stay refused, and `document.execCommand('copy')` is left as Chrome has it.
+- **Windows and downloads:** the frame has no `allow-popups` or `allow-downloads`,
+  so `sandboxWindows.ts` replaces `window.open` on the page's window before its scripts run,
+  and lets it open one window for each click or key press in the frame, as Chrome's pop-up blocker does.
+  A web, `mailto:`, `tel:` or workspace address posts a `link`;
+  the page's own `blob:` or `data:` content is read with `fetch`, which `connect-src` allows:
+  a picture shows in `sandboxPictureViewer.ts`, a modal dialog in a closed shadow root over the page,
+  drawn from a `blob:` URL of its own and zoomed by `common/html/pictureZoom.ts`, as the diff tab's **Enlarge** is;
+  anything else posts a `window` with its bytes and type, which the studio opens in an unsaved tab,
+  as **Paste from clipboard** does, through `app/pageContentTab.ts`.
+  `window.open` returns a stand-in that reaches nothing for a window that opened, and `null` otherwise, as for a blocked pop-up.
+  A click on a `download` link to the page's own content posts a `download`, during a user activation;
+  `sandboxScriptClicks.ts` hands over the clicks a script makes on a link outside the document,
+  which the window never hears of, such as a download link it builds and clicks.
+  The studio takes both only from the shown frame, during a user activation of its own window too,
+  and only up to the 25 MB cap of `common/html/pageContent.ts`;
+  it saves a download through the browser's downloads, as its own exports are,
+  under the link's name made safe, with `Downloaded name from the page.`
 - **Drawing again:** each drawing gets a new frame, loaded beneath the shown one and swapped in on `rendered`,
   or after 1.5 s, so the page's scripts start afresh and nothing flashes.
   Each load of a frame is answered by `ready` or `rendered`;

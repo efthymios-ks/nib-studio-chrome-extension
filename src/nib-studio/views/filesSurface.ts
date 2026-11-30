@@ -26,7 +26,7 @@ import { renderJsonTreeView } from './jsonTreeView.js';
 import { createPathResultsState, type PathResultsState } from './pathResults.js';
 import { renderMarkdownSplit, disposeActiveMarkdownSplitEditor, type MarkdownSplitCallbacks } from './markdownSplit.js';
 import { mountMarkdownPreview } from './markdownPreview.js';
-import { mountHtmlPreview } from './htmlPreview.js';
+import { mountHtmlPreview, type OpenedPageContent } from './htmlPreview.js';
 import { renderHtmlSplit } from './htmlSplit.js';
 import type { WorkspaceLinkTarget } from './workspaceLinks.js';
 import { renderXmlTreeView } from './xmlTreeView.js';
@@ -65,6 +65,9 @@ export interface FilesSurfaceCallbacks {
     readonly onConvertHtmlToMarkdown?: (path: string, text: string) => void;
     // Convert to HTML in a Markdown file's toolbar, with the editor's text: opens the HTML page in a tab of its own.
     readonly onConvertMarkdownToHtml?: (path: string, text: string) => void;
+    // Content of its own an HTML page in Preview or Split opens in a window, with the page's tab path:
+    // opens it in a tab of its own.
+    readonly onOpenPageContent?: (path: string, content: OpenedPageContent) => void;
     readonly diffTab: DiffTabCallbacks;
 }
 
@@ -897,6 +900,7 @@ function renderActiveView(
             root: context.workspaceRoot,
             unsavedText,
             onOpenLink: openLink,
+            onOpenContent: (content) => context.callbacks?.onOpenPageContent?.(file.path, content),
             onSave: () => context.callbacks?.onSave(file.path),
         });
     }
@@ -1197,6 +1201,7 @@ function mountHtmlPreviewView(pane: HTMLElement, file: OpenFile): PaneLifecycle 
         root: context.workspaceRoot,
         unsavedText,
         onOpenLink: openLink,
+        onOpenContent: (content) => context.callbacks?.onOpenPageContent?.(path, content),
         onSave: () => context.callbacks?.onSave(path),
     });
 

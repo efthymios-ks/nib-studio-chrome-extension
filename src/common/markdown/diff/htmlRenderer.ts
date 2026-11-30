@@ -1,5 +1,10 @@
 // Renders a MarkdownDiff as one self-contained HTML page, with styles and script inline so it works offline.
+// Text is escaped for between tags; every attribute value, for a quoted attribute of either quote.
 import { encodeBase64 } from '../../encoding/base64.js';
+import { decodeHtmlEntities } from '../../encoding/htmlEntities.js';
+import { escapeHtml, escapeHtmlText } from '../../html/escapeHtml.js';
+import { cleanAddress, pageWindowKind } from '../../html/pageContent.js';
+import { PICTURE_ZOOM } from '../../html/pictureZoom.js';
 import { safeRenderMermaidAsync } from './mermaidBridge.js';
 import { inlineDiff } from './comparer.js';
 import type {
@@ -13,31 +18,78 @@ import type {
     TableDiff,
 } from './types.js';
 
-// How far a click on an enlarged diagram zooms in, and the side-by-side loupe magnifies,
-// on the exported page and in the studio's diff tab alike.
-export const DIAGRAM_ZOOM = 2.5;
+const CODE_SPAN_REGEX = /`[^`]+`/g;
 
-const escapeHtml = (text: string | null | undefined): string => {
-    if (text == null) {
-        return '';
-    }
+const LINK_REGEX = /\[([^\]]+)\]\(([^)]+)\)/g;
 
-    return text
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+// A link's target: its address, bare or in <…>, then a title in either quotes if it has one.
+const LINK_TARGET_REGEX = /^\s*(?:<([^>]*)>|(\S+))(?:\s+(["'])([^]*)\3)?\s*$/;
+
+const HELD_MARKUP_REGEX = /<(\d+)>/g;
+
+// An address that reaches another machine by its path, such as //host/share or \\host\share,
+// which a page opened from disk would follow to a file share.
+const NETWORK_PATH_REGEX = /^[\\/]{2}/;
+
+// A link goes where a click on a link in a previewed page may: a web, mailto: or tel: address,
+// or a relative path or #fragment on the same machine. javascript:, data:, vbscript: and every other scheme are no link,
+// whatever their case and whatever tabs, line breaks, spaces or controls a browser would take out of them.
+const isLinkAddress = (address: string): boolean => {
+    return pageWindowKind(address) === 'link' && !NETWORK_PATH_REGEX.test(cleanAddress(address));
 };
 
-// Minimal inline-markdown pass for display: code span, bold, italic, link.
+// A link as its opening tag, with its address and title escaped; null for one that is no link.
+// The target comes out of escaped text, so it is read back first.
+const linkOpeningTag = (target: string): string | null => {
+    const decoded = decodeHtmlEntities(target);
+
+    if (!decoded.ok) {
+        return null;
+    }
+
+    const parts = LINK_TARGET_REGEX.exec(decoded.value);
+    const address = parts == null ? decoded.value.trim() : parts[1] ?? parts[2] ?? '';
+    const title = parts?.[4];
+
+    if (!isLinkAddress(address)) {
+        return null;
+    }
+
+    const titleAttribute = title == null ? '' : ` title="${escapeHtml(title)}"`;
+
+    return `<a href="${escapeHtml(address)}"${titleAttribute}>`;
+};
+
+// Minimal inline-markdown pass for display: code span, link, bold, italic, hard line break.
 // Not a full markdown renderer, just enough to read the result as a document.
+// A code span renders as it is: no emphasis, links or line breaks inside it; a link's address takes no emphasis either.
+// A link to anything but a web, mail or phone address, a relative path or a #fragment renders as its text alone.
 const renderInlineMarkdown = (text: string): string => {
-    let html = escapeHtml(text);
-    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+    const held: string[] = [];
+    const hold = (markup: string): string => {
+        held.push(markup);
+
+        return `<${held.length - 1}>`;
+    };
+
+    // Escaping leaves no < in the text, so a numbered <n> placeholder holds each code span and link tag safely.
+    let html = escapeHtmlText(text).replace(CODE_SPAN_REGEX, (span) => hold(`<code>${span.slice(1, -1)}</code>`));
+    html = html.replace(LINK_REGEX, (link, label: string, target: string) => {
+        // A code span's placeholder is the only < in escaped text; a target holding one is no address,
+        // so the brackets stay as they are written.
+        if (target.includes('<')) {
+            return link;
+        }
+
+        const openingTag = linkOpeningTag(target);
+
+        return openingTag == null ? label : `${hold(openingTag)}${label}</a>`;
+    });
     html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     html = html.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>');
-    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+    html = html.replace(/\n/g, '<br>');
 
-    return html;
+    return html.replace(HELD_MARKUP_REGEX, (_, index: string) => held[Number(index)] ?? '');
 };
 
 const fenceBody = (segment: MarkdownSegment): string => {
@@ -269,31 +321,195 @@ const mermaidPaneHtmlAsync = async (source: string, context: RenderContext): Pro
 
     // Mermaid sets width="100%" on its svg; cap at the diagram's own max-width.
     const widthMatch = svg != null ? svg.match(/<svg[^>]*max-width:\s*([\d.]+)px/) : null;
-    const widthAttribute = widthMatch != null ? ` style="width:${widthMatch[1]}px"` : '';
+    const widthAttribute = widthMatch != null ? ` style="${escapeHtml(`width:${widthMatch[1]}px`)}"` : '';
 
+    // The page's only picture: the diagram's own SVG, inside the page as data:image/svg+xml, so it loads and runs nothing.
+    // Markdown's own images are never drawn; their addresses stay links, under the link rules.
     const body = svg != null && svg !== ''
-        ? `<img src="data:image/svg+xml;base64,${encodeBase64(svg)}"${widthAttribute}>`
-        : `<pre class="md-src"><code>${escapeHtml(source)}</code></pre>`;
+        ? `<img src="${escapeHtml(`data:image/svg+xml;base64,${encodeBase64(svg)}`)}"${widthAttribute}>`
+        : `<pre class="md-src"><code>${escapeHtmlText(source)}</code></pre>`;
 
     const enlarge = svg != null && svg !== '' ? '<button class="md-enlarge" type="button">&#128269; Enlarge</button>' : '';
-    const tools = `<div class="md-tools"><button class="md-copy" type="button" data-src="${encodeBase64(source)}">&#128203; Copy Mermaid</button>${enlarge}</div>`;
+    const tools = `<div class="md-tools"><button class="md-copy" type="button" data-src="${escapeHtml(encodeBase64(source))}">&#128203; Copy Mermaid</button>${enlarge}</div>`;
 
     return `<div class="md-out">${body}</div>${tools}`;
 };
 
-const renderInlineRuns = (runs: readonly InlineRun[]): string => {
-    const parts: string[] = [];
+const markRun = (op: DiffOp, html: string): string => {
+    if (op === 'Added') {
+        return `<ins>${html}</ins>`;
+    }
+
+    if (op === 'Removed') {
+        return `<del>${html}</del>`;
+    }
+
+    return html;
+};
+
+interface CodeBounds {
+    open: number;
+    close: number;
+}
+
+// A code span as positions in the text of all runs together: the stretch from its first backtick to past its last,
+// its backticks, and where the removed and the added text's own backticks open and close it.
+interface CodeRegion {
+    start: number;
+    end: number;
+    delimiters: Set<number>;
+    sides: Map<DiffOp, CodeBounds>;
+}
+
+// The code spans one side reads, from the unchanged runs and its own, as positions in the text of all runs together.
+const sideCodeSpans = (runs: readonly InlineRun[], side: 'Removed' | 'Added'): CodeRegion[] => {
+    const positions: number[] = [];
+    let sideText = '';
+    let offset = 0;
     for (const run of runs) {
-        const html = renderInlineMarkdown(run.text);
-        if (run.op === 'Added') {
-            parts.push(`<ins>${html}</ins>`);
+        if (run.op === 'Equal' || run.op === side) {
+            for (let index = 0; index < run.text.length; index++) {
+                positions.push(offset + index);
+            }
+
+            sideText += run.text;
         }
-        else if (run.op === 'Removed') {
-            parts.push(`<del>${html}</del>`);
+
+        offset += run.text.length;
+    }
+
+    return Array.from(sideText.matchAll(CODE_SPAN_REGEX), (match) => {
+        const at = match.index ?? 0;
+        const open = positions[at] ?? 0;
+        const close = positions[at + match[0].length - 1] ?? 0;
+
+        return {
+            start: open,
+            end: close + 1,
+            delimiters: new Set([open, close]),
+            sides: new Map([[side, { open, close }]]),
+        };
+    });
+};
+
+const joinBounds = (first: CodeBounds | undefined, second: CodeBounds): CodeBounds => {
+    if (first == null) {
+        return second;
+    }
+
+    return { open: Math.min(first.open, second.open), close: Math.max(first.close, second.close) };
+};
+
+// The code spans whose backticks sit in different runs, as the original or the revision reads them,
+// merged where they overlap, so an edit inside a code span keeps its marks inside one code element.
+const crossingCodeRegions = (runs: readonly InlineRun[]): CodeRegion[] => {
+    const runEnds: number[] = [];
+    let offset = 0;
+    for (const run of runs) {
+        offset += run.text.length;
+        runEnds.push(offset);
+    }
+
+    const runAt = (position: number): number => runEnds.findIndex((end) => position < end);
+    const spans = [...sideCodeSpans(runs, 'Removed'), ...sideCodeSpans(runs, 'Added')]
+        .sort((first, second) => first.start - second.start);
+
+    const regions: CodeRegion[] = [];
+    for (const span of spans) {
+        const last = regions.length > 0 ? regions[regions.length - 1] : undefined;
+        if (last != null && span.start < last.end) {
+            last.end = Math.max(last.end, span.end);
+            span.delimiters.forEach((position) => last.delimiters.add(position));
+            span.sides.forEach((bounds, side) => last.sides.set(side, joinBounds(last.sides.get(side), bounds)));
+            continue;
         }
-        else {
-            parts.push(html);
+
+        regions.push(span);
+    }
+
+    return regions.filter((region) => runAt(region.start) !== runAt(region.end - 1));
+};
+
+// Where a character of a crossing code span renders: in the code element, or before or after it
+// when it is removed or added text outside its own side's backticks.
+type CodeSlot = 'before' | 'code' | 'after';
+
+const codeSlotOf = (region: CodeRegion, op: DiffOp, position: number): CodeSlot => {
+    const bounds = region.sides.get(op);
+
+    if (bounds != null && position < bounds.open) {
+        return 'before';
+    }
+
+    if (bounds != null && position > bounds.close) {
+        return 'after';
+    }
+
+    return 'code';
+};
+
+interface InlineFragment {
+    op: DiffOp;
+    text: string;
+    region: CodeRegion | null;
+    slot: CodeSlot;
+}
+
+// Splits the runs where a crossing code span opens and closes, leaving its backticks out.
+const splitAtCodeRegions = (runs: readonly InlineRun[], regions: readonly CodeRegion[]): InlineFragment[] => {
+    const fragments: InlineFragment[] = [];
+    let offset = 0;
+    for (const run of runs) {
+        let fragment: InlineFragment = { op: run.op, text: '', region: null, slot: 'code' };
+        for (let index = 0; index < run.text.length; index++) {
+            const position = offset + index;
+            const region = regions.find((candidate) => position >= candidate.start && position < candidate.end) ?? null;
+            const slot = region == null ? 'code' : codeSlotOf(region, run.op, position);
+            if (region !== fragment.region || slot !== fragment.slot) {
+                fragments.push(fragment);
+                fragment = { op: run.op, text: '', region, slot };
+            }
+
+            if (region == null || !region.delimiters.has(position)) {
+                fragment.text += run.text.charAt(index);
+            }
         }
+
+        fragments.push(fragment);
+        offset += run.text.length;
+    }
+
+    return fragments.filter((fragment) => fragment.text !== '');
+};
+
+// Renders the runs as one stretch of inline Markdown, each change in its <ins> or <del>.
+// A code span with an edit inside it stays one code element, with the marks inside it.
+const renderInlineRuns = (runs: readonly InlineRun[]): string => {
+    const fragments = splitAtCodeRegions(runs, crossingCodeRegions(runs));
+    const parts: string[] = [];
+    let index = 0;
+    while (index < fragments.length) {
+        const region = fragments[index]!.region;
+        const group: InlineFragment[] = [];
+        while (index < fragments.length && fragments[index]!.region === region) {
+            group.push(fragments[index]!);
+            index++;
+        }
+
+        const renderSlot = (slot: CodeSlot, render: (text: string) => string): string[] => {
+            return group
+                .filter((fragment) => fragment.slot === slot)
+                .map((fragment) => markRun(fragment.op, render(fragment.text)));
+        };
+
+        if (region == null) {
+            parts.push(...renderSlot('code', renderInlineMarkdown));
+            continue;
+        }
+
+        parts.push(...renderSlot('before', renderInlineMarkdown));
+        parts.push('<code>', ...renderSlot('code', escapeHtml), '</code>');
+        parts.push(...renderSlot('after', renderInlineMarkdown));
     }
 
     return parts.join('');
@@ -381,7 +597,7 @@ const renderTableDiffHtml = (diff: TableDiff, segment: MarkdownSegment): string 
     const source = segment.lines.join('\n');
 
     return `<div class="md-out">${parts.join('')}</div>` +
-        `<div class="md-tools"><button class="md-copy" type="button" data-src="${encodeBase64(source)}">&#128203; Copy table</button></div>`;
+        `<div class="md-tools"><button class="md-copy" type="button" data-src="${escapeHtml(encodeBase64(source))}">&#128203; Copy table</button></div>`;
 };
 
 const renderCodeHtml = (operations: readonly LineOp[]): string => {
@@ -396,7 +612,7 @@ const renderCodeHtml = (operations: readonly LineOp[]): string => {
             extra = ' md-del';
         }
 
-        parts.push(`<span class="md-l${extra}">${escapeHtml(op.text)}</span>`);
+        parts.push(`<span class="md-l${extra}">${escapeHtmlText(op.text)}</span>`);
     }
 
     parts.push('</code></pre>');
@@ -443,7 +659,7 @@ const renderTablePaneHtml = (segment: MarkdownSegment): string => {
     const source = segment.lines.join('\n');
 
     return `<div class="md-out">${renderTableHtml(segment)}</div>` +
-        `<div class="md-tools"><button class="md-copy" type="button" data-src="${encodeBase64(source)}">&#128203; Copy table</button></div>`;
+        `<div class="md-tools"><button class="md-copy" type="button" data-src="${escapeHtml(encodeBase64(source))}">&#128203; Copy table</button></div>`;
 };
 
 const renderTabsHtml = (
@@ -457,13 +673,15 @@ const renderTabsHtml = (
     context.tabCss.push(`#a${id}:checked~.md-panes .md-pane-a{display:block}#a${id}:checked~.md-panes .md-pane-b{display:none}`);
     context.tabCss.push(`#b${id}:checked~.md-tabbar label[for=b${id}],#a${id}:checked~.md-tabbar label[for=a${id}]{background:#0052cc;color:#fff;border-color:#0052cc}`);
 
-    return `<input class="md-tr" type="radio" name="t${id}" id="b${id}" checked>` +
-        `<input class="md-tr" type="radio" name="t${id}" id="a${id}">` +
-        `<div class="md-tabbar"><label for="b${id}">Before</label><label for="a${id}">After</label></div>` +
+    const tabId = escapeHtml(id);
+
+    return `<input class="md-tr" type="radio" name="t${tabId}" id="b${tabId}" checked>` +
+        `<input class="md-tr" type="radio" name="t${tabId}" id="a${tabId}">` +
+        `<div class="md-tabbar"><label for="b${tabId}">Before</label><label for="a${tabId}">After</label></div>` +
         '<div class="md-panes">' +
         `<div class="md-pane md-pane-b">${beforeHtml}</div>` +
         `<div class="md-pane md-pane-a">${afterHtml}</div>` +
-        `</div><div class="md-note">&#10007; ${escapeHtml(note)}</div>`;
+        `</div><div class="md-note">&#10007; ${escapeHtmlText(note)}</div>`;
 };
 
 interface BlockHtmlOptions {
@@ -577,7 +795,7 @@ const renderBlockHtmlAsync = async (options: BlockHtmlOptions): Promise<string> 
         extra = ' md-del';
     }
 
-    const lines = segment.raw.split('\n').map((line) => `<span class="md-l${extra}">${escapeHtml(line)}</span>`);
+    const lines = segment.raw.split('\n').map((line) => `<span class="md-l${extra}">${escapeHtmlText(line)}</span>`);
     const preClass = ('md-src ' + blockClass).trim();
 
     return `<pre${idAttribute} class="${preClass}"><code>${lines.join('')}</code></pre>`;
@@ -591,7 +809,7 @@ interface ChangeHtml {
 }
 
 const renderChangeHtmlAsync = async (change: ChangeRecord, id: string, context: RenderContext): Promise<ChangeHtml> => {
-    const idAttribute = id === '' ? '' : ` id="${id}"`;
+    const idAttribute = id === '' ? '' : ` id="${escapeHtml(id)}"`;
     const segment = change.modified ?? change.original;
     if (segment == null) {
         throw new Error('A change record must have at least one side.');
@@ -757,7 +975,7 @@ const renderChangeHtmlAsync = async (change: ChangeRecord, id: string, context: 
 
 const renderListItemHtml = (change: ChangeRecord, id: string): ChangeHtml => {
     // The opening <li> only — the caller closes it so a nested sub-list can go inside.
-    const idAttribute = id === '' ? '' : ` id="${id}"`;
+    const idAttribute = id === '' ? '' : ` id="${escapeHtml(id)}"`;
     const segment = change.modified ?? change.original;
     if (segment == null) {
         throw new Error('A list item change must have at least one side.');
@@ -873,7 +1091,7 @@ const renderNavHtml = (entries: readonly NavEntry[]): string => {
 
     const parts: string[] = [];
     for (const section of orderedSections) {
-        parts.push(`<div class="md-sec"><div class="md-sec-h">${escapeHtml(section)}</div><ul>`);
+        parts.push(`<div class="md-sec"><div class="md-sec-h">${escapeHtmlText(section)}</div><ul>`);
         for (const entry of groups.get(section) ?? []) {
             let counts = '';
             if (entry.ins > 0) {
@@ -884,7 +1102,7 @@ const renderNavHtml = (entries: readonly NavEntry[]): string => {
                 counts += `<span class="md-c-del">&minus;${entry.del}</span>`;
             }
 
-            parts.push(`<li><a href="#${entry.id}">${counts}<span class="md-c-l">${escapeHtml(entry.label)}</span></a></li>`);
+            parts.push(`<li><a href="#${escapeHtml(entry.id)}">${counts}<span class="md-c-l">${escapeHtmlText(entry.label)}</span></a></li>`);
         }
 
         parts.push('</ul></div>');
@@ -1035,7 +1253,7 @@ const VIEW_JS = `(function () {
   var zoomBody = zoom.querySelector('.md-zoom-body');
   var zoomImage = null;
   var zoomSize = null;
-  var ZOOM = ${DIAGRAM_ZOOM};
+  var ZOOM = ${PICTURE_ZOOM};
   var listed = {};
   Array.prototype.forEach.call(document.querySelectorAll('.md-nav a'), function (link) { listed[link.getAttribute('href').slice(1)] = true; });
   var changes = Array.prototype.filter.call(document.querySelectorAll('.md-body [id^="chg"]'), function (element) { return listed[element.id]; });
@@ -1576,15 +1794,15 @@ export const renderDiffHtmlAsync = async (
 
     const navHtml = renderNavHtml(entries);
     const barHtml = renderBarHtml(entries.length);
-    const meta = `${escapeHtml(diff.original.path)}  &rarr;  ${escapeHtml(diff.modified.path)}`;
+    const meta = `${escapeHtmlText(diff.original.path)}  &rarr;  ${escapeHtmlText(diff.modified.path)}`;
 
     const css = BASE_CSS + viewCss() + context.tabCss.join('');
 
     const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
         '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-        `<title>${escapeHtml(title)} &mdash; diff</title><style>${css}</style></head>` +
+        `<title>${escapeHtmlText(title)} &mdash; diff</title><style>${css}</style></head>` +
         `<body class="md-v-diff"><script>${VIEW_BOOTSTRAP_JS}</script><div class="md-wrap">` +
-        `<div class="md-meta">${meta}</div><h1 class="md-title">${escapeHtml(title)}</h1>` +
+        `<div class="md-meta">${meta}</div><h1 class="md-title">${escapeHtmlText(title)}</h1>` +
         `${navHtml}<div class="md-body">${bodyParts.join('')}</div></div>` +
         `${barHtml}${MODAL_HTML}${ZOOM_HTML}` +
         `<script>${VIEW_JS}</script></body></html>`;

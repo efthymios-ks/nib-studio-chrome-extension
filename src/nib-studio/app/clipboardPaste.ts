@@ -173,17 +173,21 @@ export function clipboardTabName(openNames: Iterable<string>, extension: string)
     return numberedName(numbers.length === 0 ? 1 : Math.max(...numbers) + 1, extension);
 }
 
-// The name a pasted tab suggests when it is saved: its own, or the next number on that no entry of the folder takes.
-export function freeClipboardName(name: string, takenNames: Iterable<string>): string {
+// A name read as `<base> <number>.<extension>`, such as `Clipboard 2.md` or `Analysis-Diff 1.html`;
+// a name with no number counts as the first, as `Clipboard.json` does.
+const NUMBERED_NAME = /^(.*?)(?: (\d+))?(\.[^.]+)?$/;
+
+// The name a pasted tab suggests when it is saved, a paste or content a page opened:
+// its own, or the next number on that no entry of the folder takes.
+export function freePastedName(name: string, takenNames: Iterable<string>): string {
     const taken = [...takenNames];
-    const dot = name.lastIndexOf('.');
-    const extension = name.slice(dot + 1);
-    let number = clipboardNumber(name) ?? 1;
+    const [, base = name, written, extension = ''] = NUMBERED_NAME.exec(name) ?? [];
+    let number = written == null ? 1 : Number(written);
     let candidate = name;
 
     while (isNameTaken(candidate, taken)) {
         number += 1;
-        candidate = numberedName(number, extension);
+        candidate = `${base} ${number}${extension}`;
     }
 
     return candidate;

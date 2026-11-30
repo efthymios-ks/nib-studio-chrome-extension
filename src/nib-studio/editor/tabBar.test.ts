@@ -59,6 +59,19 @@ describe('renderTabBar', () => {
         expect(tab?.title).toBe('Clipboard.json, pasted from the clipboard. Save asks where to save it.');
     });
 
+    it('says which page opened the content in a tab of a previewed page\'s window', () => {
+        const container = document.createElement('div');
+        const opened = openFileFixture(externalTabPath(3, 'Analysis-Diff 1.html'), '<h1>Report</h1>', {
+            dirty: true,
+            external: { handle: null, pasted: true, openedBy: 'Analysis-Diff.html' },
+        });
+        renderTabBar(container, [opened], null, callbacks());
+        const [tab] = tabs(container);
+
+        expect(tab?.dataset['pasted']).toBe('true');
+        expect(tab?.title).toBe('Analysis-Diff 1.html, opened by the page Analysis-Diff.html. Save asks where to save it.');
+    });
+
     it('renders diff tabs with the compare glyph and kind', () => {
         const container = document.createElement('div');
         const diff = createDiffTab(

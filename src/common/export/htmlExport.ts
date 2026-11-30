@@ -104,7 +104,11 @@ export function downloadHtml(filename: string, html: string): void {
 
 // Saves text as a file in the browser's downloads, through a blob and a temporary download link.
 export function downloadFile(filename: string, content: string, type: string): void {
-    const blob = new Blob([content], { type });
+    downloadBlob(filename, new Blob([content], { type }));
+}
+
+// Saves bytes as a file in the browser's downloads, through a temporary download link.
+export function downloadBlob(filename: string, blob: Blob): void {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

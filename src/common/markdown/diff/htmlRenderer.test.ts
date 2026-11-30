@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { Window as HappyWindow } from 'happy-dom';
+import { afterAll, describe, expect, it } from 'vitest';
 
 import { compareMarkdown } from './comparer.js';
 import { renderDiffHtmlAsync } from './htmlRenderer.js';
@@ -280,5 +281,318 @@ describe('renderDiffHtmlAsync — end to end', () => {
 
         expect(html).not.toContain('Unchanged.');
         expect(html).toContain('Changes (');
+    });
+});
+
+describe('renderDiffHtmlAsync — hard line breaks', () => {
+    it('renders a hard break as a line break and any other line break as a space', async () => {
+        const source = 'two spaces  \nend one\n\nbackslash\\\nend two\n\nsoft\nend three\n';
+        const html = await pageOfAsync(source, source);
+
+        expect(html).toContain('<p>two spaces<br>end one</p>');
+        expect(html).toContain('<p>backslash<br>end two</p>');
+        expect(html).toContain('<p>soft end three</p>');
+    });
+
+    it('marks a hard break added to a paragraph as a change', async () => {
+        const html = await pageOfAsync('line one\nline two\n', 'line one  \nline two\n');
+
+        expect(html).toContain('Changes (1)');
+        expect(html).toContain('<p id="chg1">line one<del> </del><ins><br></ins>line two</p>');
+    });
+
+    it('marks a hard break removed from a paragraph as a change', async () => {
+        const html = await pageOfAsync('line one\\\nline two\n', 'line one\nline two\n');
+
+        expect(html).toContain('Changes (1)');
+        expect(html).toContain('<p id="chg1">line one<del><br></del><ins> </ins>line two</p>');
+    });
+});
+
+describe('renderDiffHtmlAsync — code spans', () => {
+    it('renders asterisks, underscores and link syntax inside a code span as they are', async () => {
+        const source = 'Stars `a*b*c`, link `[x](y)` and underscores `_x_`.\n';
+        const html = await pageOfAsync(source, source);
+
+        expect(html).toContain('<p>Stars <code>a*b*c</code>, link <code>[x](y)</code> and underscores <code>_x_</code>.</p>');
+    });
+
+    it('renders emphasis next to a code span, and around one', async () => {
+        const source = 'Code `a*b` then *real* emphasis and **bold `code`** too.\n';
+        const html = await pageOfAsync(source, source);
+
+        expect(html).toContain('<p>Code <code>a*b</code> then <em>real</em> emphasis and <strong>bold <code>code</code></strong> too.</p>');
+    });
+
+    it('keeps a line break inside a code span out of it', async () => {
+        const source = 'Run `one  \ntwo` now.\n';
+        const html = await pageOfAsync(source, source);
+
+        expect(html).toContain('<p>Run <code>one\ntwo</code> now.</p>');
+    });
+
+    it('renders a changed code span as code on both sides', async () => {
+        const html = await pageOfAsync('Use `a*b*c` here.\n', 'Use `a*b*d` here.\n');
+
+        expect(html).toContain('<p id="chg1">Use <del><code>a*b*c</code></del><ins><code>a*b*d</code></ins> here.</p>');
+    });
+
+    it('keeps word-level marks inside the code span they change', async () => {
+        const html = await pageOfAsync('Run `npm run build` first.\n', 'Run `npm run test` first.\n');
+
+        expect(html).toContain('<p id="chg1">Run <code>npm run <del>build</del><ins>test</ins></code> first.</p>');
+    });
+
+    it('keeps the text after a changed code span outside it, on both sides', async () => {
+        const html = await pageOfAsync('Then run `npm run build`.\n', 'Then run `npm run test`.\n');
+
+        expect(html).toContain('<p id="chg1">Then run <code>npm run <del>build</del><ins>test</ins></code><del>.</del><ins>.</ins></p>');
+    });
+
+    it('keeps asterisks literal around word-level marks inside a code span', async () => {
+        const html = await pageOfAsync('Set `x * y` and *z* now.\n', 'Set `x * w` and *z* now.\n');
+
+        expect(html).toContain('<p id="chg1">Set <code>x * <del>y</del><ins>w</ins></code> and <em>z</em> now.</p>');
+    });
+
+    it('keeps word-level marks inside a code span in a table cell', async () => {
+        const original = '| Command |\n| --- |\n| `npm run build` |\n';
+        const modified = '| Command |\n| --- |\n| `npm run test` |\n';
+        const html = await pageOfAsync(original, modified);
+
+        expect(html).toContain('<td><code>npm run <del>build</del><ins>test</ins></code></td>');
+    });
+});
+
+describe('renderDiffHtmlAsync — links and pictures', () => {
+    const happy = new HappyWindow();
+
+    afterAll(async () => {
+        await happy.happyDOM.close();
+    });
+
+    // The page as a browser parses it, without its scripts, which never run here.
+    const parsePage = (html: string): Document => {
+        const parser = new happy.DOMParser();
+
+        return parser.parseFromString(html.replace(/<script>[^]*?<\/script>/g, ''), 'text/html') as unknown as Document;
+    };
+
+    // Every attribute of the page, as a browser reads it once its entities are decoded.
+    const attributesOf = (document: Document): Array<{ element: string; name: string; value: string }> => {
+        return [...document.querySelectorAll('*')].flatMap((element) => [...element.attributes].map((attribute) => ({
+            element: element.localName,
+            name: attribute.name,
+            value: attribute.value,
+        })));
+    };
+
+    // The scheme a browser reads in an address: tabs and newlines anywhere go, and so do controls and spaces before it.
+    const schemeOf = (address: string): string | null => {
+        const cleaned = address.replace(/[\t\n\r]/g, '').replace(/^[\u0000- ]+/, '');
+
+        return /^([a-z][a-z0-9+.-]*):/i.exec(cleaned)?.[1]?.toLowerCase() ?? null;
+    };
+
+    // The addresses of the page's links, and those of them a click would follow to something other than a page.
+    const unsafeAddressesOf = (document: Document): string[] => {
+        return attributesOf(document)
+            .filter((attribute) => attribute.name === 'href' || attribute.name === 'src')
+            .filter((attribute) => {
+                const scheme = schemeOf(attribute.value);
+
+                if (attribute.name === 'src') {
+                    return !/^data:image\//i.test(attribute.value);
+                }
+
+                return scheme != null && !['http', 'https', 'mailto', 'tel'].includes(scheme);
+            })
+            .map((attribute) => `${attribute.element} ${attribute.name}=${attribute.value}`);
+    };
+
+    const handlersOf = (document: Document): string[] => {
+        return attributesOf(document)
+            .filter((attribute) => attribute.name.startsWith('on'))
+            .map((attribute) => `${attribute.element} ${attribute.name}=${attribute.value}`);
+    };
+
+    it('escapes the quotes in a link\'s address and title, so neither can add an attribute', async () => {
+        const source = [
+            '[double](a" onmouseover="window.__pwned=1)',
+            '',
+            '[single](a\' onmouseover=\'window.__pwned=1)',
+            '',
+            '[titled](https://example.com "Say "hi" onclick="window.__pwned=1")',
+            '',
+        ].join('\n');
+        const html = await pageOfAsync(source, source);
+        const document = parsePage(html);
+
+        expect(html).toContain('<p><a href="a&quot; onmouseover=&quot;window.__pwned=1">double</a></p>');
+        expect(html).toContain('<p><a href="a&#39; onmouseover=&#39;window.__pwned=1">single</a></p>');
+        expect(html).toContain('<p><a href="https://example.com" title="Say &quot;hi&quot; onclick=&quot;window.__pwned=1">titled</a></p>');
+        expect(handlersOf(document)).toEqual([]);
+        expect([...document.querySelectorAll('.md-body a')].map((link) => link.getAttribute('href'))).toEqual([
+            'a" onmouseover="window.__pwned=1',
+            'a\' onmouseover=\'window.__pwned=1',
+            'https://example.com',
+        ]);
+    });
+
+    it('keeps the text of a javascript: or vbscript: link, with no link, in any case, with tabs, spaces or controls', async () => {
+        const source = [
+            '[plain](javascript:window.__pwned=1)',
+            '',
+            '[call](javascript:alert(1))',
+            '',
+            '[mixed](JaVaScRiPt:window.__pwned=1)',
+            '',
+            '[spaced](   javascript:window.__pwned=1)',
+            '',
+            '[control](\u0001\u001fjavascript:window.__pwned=1)',
+            '',
+            '[basic](vbscript:msgbox)',
+            '',
+            // A table cell keeps its tabs, where a paragraph reads one as a space.
+            '| Link |',
+            '| --- |',
+            '| [tab](java\tscript:window.__pwned=1) |',
+            '| [line](java\rscript:window.__pwned=1) |',
+            '',
+        ].join('\n');
+        const html = await pageOfAsync(source, source);
+        const document = parsePage(html);
+
+        for (const text of ['plain', 'mixed', 'spaced', 'control', 'basic']) {
+            expect(html).toContain(`<p>${text}</p>`);
+        }
+
+        expect(html).toContain('<td>tab</td>');
+        expect(html).toContain('<td>line</td>');
+        expect(html).toContain('<p>call)</p>');
+        expect(document.querySelectorAll('.md-body a')).toHaveLength(0);
+        expect(unsafeAddressesOf(document)).toEqual([]);
+        expect(html.toLowerCase()).not.toMatch(/(href|src)="\s*java/);
+    });
+
+    it('keeps the text of a data:, file: or blob: link, with no link', async () => {
+        const source = [
+            '[page](data:text/html;base64,PHNjcmlwdD53aW5kb3cuX19wd25lZD0xPC9zY3JpcHQ+)',
+            '',
+            '[upper](DATA:text/html,hi)',
+            '',
+            '[drawing](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)',
+            '',
+            '[disk](file:///C:/Windows/win.ini)',
+            '',
+            '[memory](blob:null/1)',
+            '',
+        ].join('\n');
+        const html = await pageOfAsync(source, source);
+        const document = parsePage(html);
+
+        for (const text of ['page', 'upper', 'drawing', 'disk', 'memory']) {
+            expect(html).toContain(`<p>${text}</p>`);
+        }
+
+        expect(document.querySelectorAll('.md-body a')).toHaveLength(0);
+        expect(unsafeAddressesOf(document)).toEqual([]);
+    });
+
+    it('keeps a link that reaches another machine by its path, such as //host or \\\\host, as text', async () => {
+        const source = '[share](//attacker.example/share) and [unc](\\\\attacker.example\\share)\n';
+        const html = await pageOfAsync(source, source);
+
+        expect(html).toContain('<p>share and unc</p>');
+    });
+
+    it('keeps web, mail and phone links, relative paths and #fragments as links', async () => {
+        const source = [
+            '[web](https://example.com/search?q=a&b=c)',
+            '',
+            '[plain web](http://example.com)',
+            '',
+            '[upper](HTTPS://EXAMPLE.COM)',
+            '',
+            '[mail](mailto:ada@example.com)',
+            '',
+            '[phone](tel:+302101234567)',
+            '',
+            '[guide](docs/guide.md)',
+            '',
+            '[parent](../README.md)',
+            '',
+            '[setup](#setup)',
+            '',
+            '[angle](<docs/my guide.md>)',
+            '',
+            '[titled](https://example.com \'Example site\')',
+            '',
+        ].join('\n');
+        const html = await pageOfAsync(source, source);
+
+        expect(html).toContain('<p><a href="https://example.com/search?q=a&amp;b=c">web</a></p>');
+        expect(html).toContain('<p><a href="http://example.com">plain web</a></p>');
+        expect(html).toContain('<p><a href="HTTPS://EXAMPLE.COM">upper</a></p>');
+        expect(html).toContain('<p><a href="mailto:ada@example.com">mail</a></p>');
+        expect(html).toContain('<p><a href="tel:+302101234567">phone</a></p>');
+        expect(html).toContain('<p><a href="docs/guide.md">guide</a></p>');
+        expect(html).toContain('<p><a href="../README.md">parent</a></p>');
+        expect(html).toContain('<p><a href="#setup">setup</a></p>');
+        expect(html).toContain('<p><a href="docs/my guide.md">angle</a></p>');
+        expect(html).toContain('<p><a href="https://example.com" title="Example site">titled</a></p>');
+    });
+
+    it('renders emphasis and code in a link\'s text, and leaves the asterisks of its address alone', async () => {
+        const source = 'See [**bold** and `code`](https://example.com/a*b*c) now.\n';
+        const html = await pageOfAsync(source, source);
+
+        expect(html).toContain('<p>See <a href="https://example.com/a*b*c"><strong>bold</strong> and <code>code</code></a> now.</p>');
+    });
+
+    it('keeps a link in a changed paragraph, and drops a javascript: one there too', async () => {
+        const html = await pageOfAsync(
+            'Read [the guide](docs/guide.md) and [this](javascript:window.__pwned=1) first.\n',
+            'Read [the guide](docs/guide.md) and [this](javascript:window.__pwned=1) twice.\n',
+        );
+        const document = parsePage(html);
+
+        expect(html).toContain('<p id="chg1">Read <a href="docs/guide.md">the guide</a> and this <del>first.</del><ins>twice.</ins></p>');
+        expect(unsafeAddressesOf(document)).toEqual([]);
+    });
+
+    it('draws no picture from Markdown: an image keeps the link rules, and a diagram is the only picture', async () => {
+        const source = [
+            '![chart](https://example.com/chart.png)',
+            '',
+            '![local](images/chart.png)',
+            '',
+            '![script](javascript:window.__pwned=1)',
+            '',
+            '![page](data:text/html;base64,PHNjcmlwdD48L3NjcmlwdD4=)',
+            '',
+            '![inline](data:image/png;base64,iVBORw0KGgo=)',
+            '',
+            '![alt" onerror="window.__pwned=1](pic.png)',
+            '',
+            '```mermaid',
+            'graph TD',
+            '  A --> B',
+            '```',
+            '',
+        ].join('\n');
+        const renderMermaid: MermaidRenderer = async () => '<svg xmlns="http://www.w3.org/2000/svg" style="max-width: 40px;"></svg>';
+        const { html } = await renderDiffHtmlAsync(diffOf(source, source), { renderMermaid });
+        const document = parsePage(html);
+
+        expect(html).toContain('<p>!<a href="https://example.com/chart.png">chart</a></p>');
+        expect(html).toContain('<p>!<a href="images/chart.png">local</a></p>');
+        expect(html).toContain('<p>!script</p>');
+        expect(html).toContain('<p>!page</p>');
+        expect(html).toContain('<p>!inline</p>');
+        expect(html).toContain('<p>!<a href="pic.png">alt" onerror="window.__pwned=1</a></p>');
+        expect([...document.querySelectorAll('img')].map((image) => image.getAttribute('src')?.slice(0, 26))).toEqual(['data:image/svg+xml;base64,']);
+        expect(handlersOf(document)).toEqual([]);
+        expect(unsafeAddressesOf(document)).toEqual([]);
     });
 });

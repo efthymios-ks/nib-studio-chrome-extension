@@ -1,10 +1,18 @@
 import { errorMessage } from '../../common/errorMessage.js';
+import { downloadBlob } from '../../common/export/htmlExport.js';
 import { buildHtmlPreviewAsync } from '../../common/html/htmlPreviewDocument.js';
+import {
+    isContentAddress,
+    PAGE_CONTENT_MAX_BYTES,
+    PAGE_CONTENT_MAX_LABEL,
+    sanitiseDownloadName,
+} from '../../common/html/pageContent.js';
 import {
     PAGE_COPY_NEEDS_GESTURE,
     readSandboxMessage,
     SANDBOX_CHANNEL,
     type PageClipboardContent,
+    type PageContent,
     type SandboxMessage,
     type ScrollPosition,
     type StudioMessage,
@@ -27,11 +35,19 @@ export interface HtmlPreviewOptions {
     // by its workspace path.
     readonly unsavedText?: (path: string) => string | null;
     readonly onOpenLink: (target: WorkspaceLinkTarget) => void;
+    // Content of the page's own that its script opens in a window, other than a picture, which shows over the page:
+    // it opens in a studio tab.
+    readonly onOpenContent?: (content: OpenedPageContent) => void;
     // Ctrl+S in the page saves, as it does elsewhere in the studio, instead of opening the browser's Save as.
     readonly onSave?: () => void;
     readonly prefersReducedMotion?: () => boolean;
     // How long the preview waits after the last edit before drawing the page again.
     readonly delayMs?: number;
+}
+
+export interface OpenedPageContent {
+    readonly bytes: Blob;
+    readonly mimeType: string;
 }
 
 export interface HtmlPreviewHandle {
@@ -68,6 +84,8 @@ const SANDBOX_PAGE = 'sandbox.html';
 // so it can't reach the studio, its files or the extension.
 // `allow-forms` lets a form's submit handlers run, while the sandbox's `form-action 'none'` keeps
 // any submission from leaving.
+// With no `allow-popups` or `allow-downloads`, the page's windows and downloads go through the studio;
+// see `sandboxWindows.ts`.
 const SANDBOX_FLAGS = 'allow-scripts allow-modals allow-forms';
 // A sandbox page has an opaque origin, which messages give as `null`.
 const SANDBOX_ORIGIN = 'null';
@@ -79,6 +97,9 @@ const SHOW_DELAY_MS = 1500;
 const LEAVE_DELAY_MS = 1000;
 const LEFT_MESSAGE = 'The page tried to go to another address, which the preview never follows, so it was drawn again.';
 const COPIED_MESSAGE = 'Copied from the page.';
+const WINDOW_TOO_LARGE_MESSAGE = `What the page opened is larger than ${PAGE_CONTENT_MAX_LABEL}, so it was not opened.`;
+// A download is bytes, never a page the studio's origin could show.
+const DOWNLOAD_TYPE = 'application/octet-stream';
 const JAVASCRIPT_ADDRESS = /^javascript:/i;
 const CONTROL_CHARACTERS = /[\t\n\r]/g;
 
@@ -216,6 +237,10 @@ export function mountHtmlPreview(pane: HTMLElement, text: string, options: HtmlP
         },
     };
 
+    // The sandbox page says whether a click or key press was behind the call,
+    // and the studio's window must have seen it too.
+    const isPageGesture = (page: PageFrame, isActive: boolean): boolean => page === shown && isActive && isUserActive();
+
     const handlers: Readonly<Record<SandboxMessage['type'], (page: PageFrame, message: SandboxMessage) => void>> = {
         // A new sandbox page asks for its page; so does the shown one after the page reloads itself.
         ready: (page) => {
@@ -231,8 +256,15 @@ export function mountHtmlPreview(pane: HTMLElement, text: string, options: HtmlP
             show(page);
         },
         // Only a click or a key press in the page follows a link, never its scripts by themselves.
+        // The sandbox page opens the page's own `blob:` and `data:` content itself, which no other window can reach.
         link: (page, message) => {
-            if (page === shown && message.type === 'link' && isUserActive() && !isJavascriptAddress(message.href)) {
+            if (
+                page === shown
+                && message.type === 'link'
+                && isUserActive()
+                && !isJavascriptAddress(message.href)
+                && !isContentAddress(message.href)
+            ) {
                 followLink(message.href, linkOptions);
             }
         },
@@ -255,6 +287,39 @@ export function mountHtmlPreview(pane: HTMLElement, text: string, options: HtmlP
             }
 
             void copyForPageAsync(page, message.id, message.content);
+        },
+        // Windows and downloads go as copies do: only for a click or a key press in the shown page.
+        window: (page, message) => {
+            if (message.type !== 'window' || !isPageGesture(page, message.isActive)) {
+                return;
+            }
+
+            const bytes = bytesWithinCap(message.content);
+
+            if (bytes == null) {
+                toast(WINDOW_TOO_LARGE_MESSAGE, 'warn');
+
+                return;
+            }
+
+            options.onOpenContent?.({ bytes, mimeType: message.content.mimeType });
+        },
+        download: (page, message) => {
+            if (message.type !== 'download' || !isPageGesture(page, message.isActive)) {
+                return;
+            }
+
+            const name = sanitiseDownloadName(message.name, message.content.mimeType);
+            const bytes = bytesWithinCap(message.content);
+
+            if (bytes == null) {
+                toast(`${name} is larger than ${PAGE_CONTENT_MAX_LABEL}, so it was not downloaded.`, 'warn');
+
+                return;
+            }
+
+            downloadBlob(name, new Blob([bytes], { type: DOWNLOAD_TYPE }));
+            toast(`Downloaded ${name} from the page.`, 'ok');
         },
         scroll: (page, message) => {
             if (page === shown && message.type === 'scroll') {
@@ -364,6 +429,11 @@ function clearTimers(page: PageFrame, only: 'show' | 'leave' | null = null): voi
         window.clearTimeout(page.leaveTimer);
         page.leaveTimer = null;
     }
+}
+
+// The bytes of content within the size cap; null for content past it, which the sandbox page sends without its bytes.
+function bytesWithinCap(content: PageContent): Blob | null {
+    return content.bytes != null && content.bytes.size <= PAGE_CONTENT_MAX_BYTES ? content.bytes : null;
 }
 
 // A click or key press in the frame activates the studio's window too;

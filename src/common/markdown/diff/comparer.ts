@@ -23,6 +23,9 @@ const BLOCK_QUOTE_REGEX = /^\s{0,3}>/;
 const SETEXT_REGEX = /^\s{0,3}(=+|-+)\s*$/;
 const HTML_BLOCK_REGEX = /^\s{0,3}<[a-zA-Z!/]/;
 
+// A paragraph line ending in two or more spaces or a backslash is a hard line break.
+const HARD_BREAK_REGEX = /( {2,}|\\)$/;
+
 const MAX_LEVENSHTEIN_LENGTH = 1500;
 const MAX_DIFF_CELLS = 2_000_000;
 
@@ -55,7 +58,10 @@ const createSegment = (input: SegmentInput): MarkdownSegment => {
     const lines = input.lines;
     const type = input.type;
 
-    const normalisedText = text.replace(/\s+/g, ' ').trim();
+    // A paragraph keeps its hard line breaks; any other run of whitespace becomes one space.
+    const normalisedText = type === 'Paragraph'
+        ? text.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).join('\n').trim()
+        : text.replace(/\s+/g, ' ').trim();
     const normalisedRaw = lines.map((line) => line.replace(/\s+$/, '')).join('\n');
     const isAtomic = (ATOMIC_TYPES as readonly SegmentType[]).includes(type);
 
@@ -127,6 +133,23 @@ const isTableSeparator = (line: string): boolean => {
     }
 
     return /^\|?[\s:|-]*-[\s:|-]*\|?$/.test(trimmed);
+};
+
+// Joins the lines of a paragraph as Markdown reads them: a hard break stays a line break, any other line break is a space.
+const joinParagraphLines = (paragraph: readonly string[]): string => {
+    const lastIndex = paragraph.length - 1;
+
+    return paragraph.map((line, index) => {
+        if (index === lastIndex) {
+            return line;
+        }
+
+        if (HARD_BREAK_REGEX.test(line)) {
+            return line.replace(/\\$/, '').trimEnd() + '\n';
+        }
+
+        return line + ' ';
+    }).join('');
 };
 
 const headingPath = (stack: string[], upToLevel: number): string => {
@@ -399,7 +422,7 @@ const splitMarkdownSegments = (lines: readonly string[]): MarkdownSegment[] => {
             continue;
         }
 
-        const paragraphText = paragraph.join(' ');
+        const paragraphText = joinParagraphLines(paragraph);
 
         if (setextLevel > 0) {
             for (let deeper = setextLevel; deeper <= 6; deeper++) {
@@ -645,6 +668,11 @@ const mergeInlineHunks = (operations: readonly SequenceOp[]): InlineBlock[] => {
     return hunks;
 };
 
+// A hard line break is a change of its own, so it is never the same whitespace as a space.
+const isSharedWhitespace = (removed: string, added: string): boolean => {
+    return removed !== '' && added !== '' && removed.includes('\n') === added.includes('\n');
+};
+
 const hunksToRuns = (hunks: readonly InlineBlock[]): InlineRun[] => {
     const runs: InlineRun[] = [];
     for (const hunk of hunks) {
@@ -662,7 +690,7 @@ const hunksToRuns = (hunks: readonly InlineBlock[]): InlineRun[] => {
         if (/\S/.test(removed) && /\S/.test(added)) {
             const removedLead = /^\s*/.exec(removed)?.[0] ?? '';
             const addedLead = /^\s*/.exec(added)?.[0] ?? '';
-            if (removedLead !== '' && addedLead !== '') {
+            if (isSharedWhitespace(removedLead, addedLead)) {
                 leading = addedLead;
                 removed = removed.substring(removedLead.length);
                 added = added.substring(addedLead.length);
@@ -670,7 +698,7 @@ const hunksToRuns = (hunks: readonly InlineBlock[]): InlineRun[] => {
 
             const removedTail = /\s*$/.exec(removed)?.[0] ?? '';
             const addedTail = /\s*$/.exec(added)?.[0] ?? '';
-            if (removedTail !== '' && addedTail !== '') {
+            if (isSharedWhitespace(removedTail, addedTail)) {
                 trailing = addedTail;
                 removed = removed.substring(0, removed.length - removedTail.length);
                 added = added.substring(0, added.length - addedTail.length);
@@ -724,6 +752,23 @@ const sentenceRuns = (original: string, modified: string): InlineRun[] => {
     return hunksToRuns(hunks);
 };
 
+// Two sentences equal once trimmed. A hard break after only one of them changes the whitespace that
+// follows it; otherwise the side with the longer trailing whitespace stays, so the next sentence never glues on.
+const equalSentenceRuns = (before: string, after: string): InlineRun[] => {
+    const beforeTail = /\s*$/.exec(before)?.[0] ?? '';
+    const afterTail = /\s*$/.exec(after)?.[0] ?? '';
+
+    if (beforeTail.includes('\n') !== afterTail.includes('\n')) {
+        return [
+            { op: 'Equal', text: after.substring(0, after.length - afterTail.length) },
+            { op: 'Removed', text: beforeTail },
+            { op: 'Added', text: afterTail },
+        ];
+    }
+
+    return [{ op: 'Equal', text: before.length > after.length ? before : after }];
+};
+
 // Produce inline runs for two strings. 'Word' aligns sentences first then
 // diffs each changed stretch; 'Line' diffs by line.
 export const inlineDiff = (original: string, modified: string, mode: 'Word' | 'Line' = 'Word'): InlineRun[] => {
@@ -759,10 +804,11 @@ export const inlineDiff = (original: string, modified: string, mode: 'Word' | 'L
         }
 
         if (anchor.referenceIndex < originalSentences.length) {
-            // Equal once trimmed: keep the side with the longer trailing whitespace so the next sentence never glues on.
             const before = originalSentences[anchor.referenceIndex] ?? '';
             const after = modifiedSentences[anchor.differenceIndex] ?? '';
-            runs.push({ op: 'Equal', text: before.length > after.length ? before : after });
+            for (const run of equalSentenceRuns(before, after)) {
+                runs.push(run);
+            }
         }
 
         x = anchor.referenceIndex + 1;

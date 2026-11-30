@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildStandaloneHtml, downloadFile, downloadHtml } from './htmlExport.js';
+import { buildStandaloneHtml, downloadBlob, downloadFile, downloadHtml } from './htmlExport.js';
 
 describe('htmlExport', () => {
     describe('buildStandaloneHtml', () => {
@@ -99,6 +99,28 @@ describe('htmlExport', () => {
             const blob = createObjectUrl.mock.calls[0]?.[0] as Blob;
             expect(blob.type).toBe('application/json;charset=utf-8');
             await expect(blob.text()).resolves.toBe('{"a":1}\n');
+        });
+    });
+
+    describe('downloadBlob', () => {
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        it('saves the bytes as they are under the file name, and releases the blob URL', () => {
+            const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:bytes-url');
+            const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+            const clicked: HTMLAnchorElement[] = [];
+            vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+                clicked.push(this);
+            });
+            const bytes = new Blob([new Uint8Array([1, 2, 3])], { type: 'application/octet-stream' });
+
+            downloadBlob('data.bin', bytes);
+
+            expect(clicked.map((link) => link.download)).toEqual(['data.bin']);
+            expect(createObjectUrl.mock.calls[0]?.[0]).toBe(bytes);
+            expect(revokeObjectUrl).toHaveBeenCalledWith('blob:bytes-url');
         });
     });
 });
